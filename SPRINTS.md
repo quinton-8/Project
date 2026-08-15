@@ -55,18 +55,18 @@
 ## 🗄️ Sprint 1: Persistent Storage & Data Layer Architecture
 **Objective:** Transition from in-memory Go maps to a production relational database (PostgreSQL / SQLite).
 
-- [ ] **Task 1.1: Database Engine & Migration Framework Setup**
+- [x] **Task 1.1: Database Engine & Migration Framework Setup**
   - Integrate SQL database driver (e.g., `pgx` / PostgreSQL or modern SQLite) with migration tooling (`golang-migrate` or `pressly/goose`).
-- [ ] **Task 1.2: Relational Schema Design**
+- [x] **Task 1.2: Relational Schema Design**
   - Tables:
     - `hospitals` (id, name, lat, lng, contact_phone, city)
     - `doctors` (id, name, specialty, hospital_id, is_contractual, city, is_enrolled, lat, lng, current_queue, avg_consult_time, rating)
     - `doctor_schedules` (id, doctor_id, start_time, end_time, is_booked)
     - `clients` (id, phone_number, name, saved_lat, saved_lng, registered_at)
     - `appointments` (id, doctor_id, client_id, scheduled_time, needs_transport, pickup_point, transport_cost, status, departure_time, reminder_time, reminder_sent)
-- [ ] **Task 1.3: Repository Pattern Implementation**
+- [x] **Task 1.3: Repository Pattern Implementation**
   - Define `DoctorRepository`, `AppointmentRepository`, and `HospitalRepository` interfaces to decouple business logic from storage.
-- [ ] **Task 1.4: Database Seeding & Integration Testing**
+- [x] **Task 1.4: Database Seeding & Integration Testing**
   - Seed initial Kisumu hospitals (Aga Khan Kisumu, JOOTRH, Milimani) and doctors into migrations.
 
 ---
