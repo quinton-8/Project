@@ -137,12 +137,12 @@
 ## 🔒 Sprint 6: Authentication, Authorization & Security
 **Objective:** Secure all patient data and clinical records according to Kenya Data Protection Act (DPA 2019).
 
-- [ ] **Task 6.1: Phone OTP / Passwordless Authentication**
-  - `POST /api/v1/auth/request-otp` & `POST /api/v1/auth/verify-otp` for seamless mobile login.
+- [x] **Task 6.1: Phone OTP / Passwordless Authentication**
+  - `POST /auth/request-otp` & `POST /auth/verify-otp` for seamless mobile login.
   - JWT token issuance with role claims (`patient`, `doctor`, `admin`).
-- [ ] **Task 6.2: Role-Based Access Control (RBAC) Middleware**
+- [x] **Task 6.2: Role-Based Access Control (RBAC) Middleware**
   - Protect doctor-only endpoints (queue updates, schedule changes) and admin-only endpoints.
-- [ ] **Task 6.3: Rate Limiting & API Hardening**
+- [x] **Task 6.3: Rate Limiting & API Hardening**
   - Apply IP/User rate limiting on SMS trigger endpoints to prevent SMS flooding costs.
   - Audit sensitive patient data encryption at rest and in transit.
 
