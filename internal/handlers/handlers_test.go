@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quinton-8/project/internal/auth"
 	"github.com/quinton-8/project/internal/database"
 	"github.com/quinton-8/project/internal/models"
 	"github.com/quinton-8/project/internal/sms"
@@ -801,3 +802,65 @@ func TestHandlerSMSNotifications(t *testing.T) {
 		t.Error("expected booking confirmation SMS to be dispatched")
 	}
 }
+
+func TestOTPAndJWTAuthEndpoints(t *testing.T) {
+	handler, _ := setupTestHandler()
+
+	// 1. Request OTP
+	reqPayload := map[string]string{
+		"phone_number": "0712345678",
+		"role":         "doctor",
+	}
+	body, _ := json.Marshal(reqPayload)
+	req := httptest.NewRequest(http.MethodPost, "/auth/request-otp", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	handler.RequestOTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on request OTP, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Generate known OTP via OTP manager directly to test verify endpoint
+	code, err := handler.OTP.GenerateOTP("+254712345678", "doctor", "doc-1")
+	if err != nil {
+		t.Fatalf("failed to generate OTP: %v", err)
+	}
+
+	// 3. Verify OTP -> should return JWT token
+	verifyPayload := map[string]string{
+		"phone_number": "0712345678",
+		"code":         code,
+	}
+	verifyBody, _ := json.Marshal(verifyPayload)
+	verifyReq := httptest.NewRequest(http.MethodPost, "/auth/verify-otp", bytes.NewReader(verifyBody))
+	verifyRec := httptest.NewRecorder()
+	handler.VerifyOTP(verifyRec, verifyReq)
+
+	if verifyRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on verify OTP, got %d: %s", verifyRec.Code, verifyRec.Body.String())
+	}
+
+	var verifyRes struct {
+		Token  string           `json:"token"`
+		Claims *auth.AuthClaims `json:"claims"`
+	}
+	if err := json.NewDecoder(verifyRec.Body).Decode(&verifyRes); err != nil {
+		t.Fatalf("failed to decode verify response: %v", err)
+	}
+
+	if verifyRes.Token == "" || verifyRes.Claims.Role != "doctor" {
+		t.Fatalf("unexpected verify response: %+v", verifyRes)
+	}
+
+	// 4. Test GetCurrentUser with claims in context
+	meReq := httptest.NewRequest(http.MethodGet, "/auth/me", nil)
+	ctx := auth.SetClaims(meReq.Context(), verifyRes.Claims)
+	meReq = meReq.WithContext(ctx)
+	meRec := httptest.NewRecorder()
+	handler.GetCurrentUser(meRec, meReq)
+
+	if meRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on /auth/me, got %d", meRec.Code)
+	}
+}
+

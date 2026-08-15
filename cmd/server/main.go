@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/joho/godotenv"
+	"github.com/quinton-8/project/internal/auth"
 	"github.com/quinton-8/project/internal/database"
 	"github.com/quinton-8/project/internal/handlers"
 	"github.com/quinton-8/project/internal/payment"
@@ -67,35 +68,49 @@ func main() {
 		paymentService = payment.NewMockPaymentService()
 	}
 
-	// Initialize handlers with the store, SMS provider, and Payment service
-	appHandlers := handlers.NewAppHandlerWithServices(store, smsProvider, paymentService)
+	// Initialize Security & Authentication Services (Sprint 6)
+	jwtSecret := os.Getenv("JWT_SECRET")
+	if jwtSecret == "" {
+		jwtSecret = "taifacare-pediatric-safety-jwt-secret-key-2026"
+	}
+	jwtManager := auth.NewJWTManager(jwtSecret, 7*24*time.Hour)
+	otpManager := auth.NewOTPManager(5 * time.Minute)
+	rateLimiter := auth.NewRateLimiter(60, 1*time.Minute)
+
+	// Initialize handlers with all injected dependencies
+	appHandlers := handlers.NewAppHandlerWithServices(store, smsProvider, paymentService, jwtManager, otpManager, rateLimiter)
 
 	mux := http.NewServeMux()
 
-	// Core / Discovery Routes
+	// Core / Discovery Routes (Public)
 	mux.HandleFunc("GET /", appHandlers.HealthCheck)
 	mux.HandleFunc("GET /doctors", appHandlers.GetDoctors)
 	mux.HandleFunc("GET /hospitals/nearest", appHandlers.GetNearestHospitals)
 	mux.HandleFunc("GET /doctors/smart-match", appHandlers.SmartMatchDoctors)
 
-	// Provider & Pharmacy Onboarding (Sprint 2)
-	mux.HandleFunc("POST /doctors/enroll", appHandlers.EnrollDoctor)
-	mux.HandleFunc("PUT /doctors/availability", appHandlers.UpdateDoctorAvailability)
-	mux.HandleFunc("PUT /doctors/profile", appHandlers.UpdateDoctorProfile)
+	// Passwordless Phone OTP Authentication & RBAC (Sprint 6)
+	mux.HandleFunc("POST /auth/request-otp", rateLimiter.LimitHandler(appHandlers.RequestOTP))
+	mux.HandleFunc("POST /auth/verify-otp", appHandlers.VerifyOTP)
+	mux.HandleFunc("GET /auth/me", appHandlers.GetCurrentUser)
+
+	// Provider & Pharmacy Onboarding
+	mux.HandleFunc("POST /doctors/enroll", auth.RequireRole(jwtManager, "admin")(appHandlers.EnrollDoctor))
+	mux.HandleFunc("PUT /doctors/availability", auth.RequireRole(jwtManager, "doctor", "admin")(appHandlers.UpdateDoctorAvailability))
+	mux.HandleFunc("PUT /doctors/profile", auth.RequireRole(jwtManager, "doctor", "admin")(appHandlers.UpdateDoctorProfile))
 	mux.HandleFunc("POST /pharmacies", appHandlers.RegisterPharmacy)
 	mux.HandleFunc("GET /pharmacies/nearest", appHandlers.GetNearestPharmacies)
 
-	// Client Onboarding & Saved Locations (Sprint 2)
+	// Client Onboarding & Saved Locations
 	mux.HandleFunc("POST /clients/register", appHandlers.RegisterClient)
 	mux.HandleFunc("PUT /clients/pickup-point", appHandlers.UpdateClientPickupPoint)
 
-	// Dynamic Queue Management & Congestion Metrics (Sprint 3)
-	mux.HandleFunc("PATCH /doctors/queue", appHandlers.AdjustDoctorQueue)
+	// Dynamic Queue Management & Congestion Metrics
+	mux.HandleFunc("PATCH /doctors/queue", auth.RequireRole(jwtManager, "doctor", "admin")(appHandlers.AdjustDoctorQueue))
 	mux.HandleFunc("POST /doctors/walk-in", appHandlers.RegisterWalkInPatient)
 	mux.HandleFunc("GET /doctors/congestion", appHandlers.GetDoctorCongestion)
 	mux.HandleFunc("GET /hospitals/congestion", appHandlers.GetHospitalCongestion)
 
-	// Waitlist Management & Spot Reallocation (Sprint 3)
+	// Waitlist Management & Spot Reallocation
 	mux.HandleFunc("POST /waitlist/join", appHandlers.JoinWaitlist)
 	mux.HandleFunc("GET /waitlist", appHandlers.GetDoctorWaitlist)
 
@@ -131,9 +146,12 @@ func main() {
 		port = "8080"
 	}
 
+	// Apply Auth Middleware and Security Headers
+	authenticatedHandler := auth.AuthMiddleware(jwtManager)(mux)
+
 	server := &http.Server{
 		Addr:    ":" + port,
-		Handler: mux,
+		Handler: authenticatedHandler,
 	}
 
 	// Server shutdown channel on SIGINT / SIGTERM

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/generative-ai-go/genai"
+	"github.com/quinton-8/project/internal/auth"
 	"github.com/quinton-8/project/internal/database"
 	"github.com/quinton-8/project/internal/models"
 	"github.com/quinton-8/project/internal/payment"
@@ -22,16 +23,22 @@ import (
 )
 
 type AppHandler struct {
-	Store   database.Store
-	SMS     sms.SMSProvider
-	Payment payment.PaymentService
+	Store       database.Store
+	SMS         sms.SMSProvider
+	Payment     payment.PaymentService
+	JWT         *auth.JWTManager
+	OTP         *auth.OTPManager
+	RateLimiter *auth.RateLimiter
 }
 
 func NewAppHandler(store database.Store) *AppHandler {
 	return &AppHandler{
-		Store:   store,
-		SMS:     sms.NewMockProvider(),
-		Payment: payment.NewMockPaymentService(),
+		Store:       store,
+		SMS:         sms.NewMockProvider(),
+		Payment:     payment.NewMockPaymentService(),
+		JWT:         auth.NewJWTManager("test-secret", 24*time.Hour),
+		OTP:         auth.NewOTPManager(5 * time.Minute),
+		RateLimiter: auth.NewRateLimiter(100, 1*time.Minute),
 	}
 }
 
@@ -40,23 +47,38 @@ func NewAppHandlerWithSMS(store database.Store, smsProvider sms.SMSProvider) *Ap
 		smsProvider = sms.NewMockProvider()
 	}
 	return &AppHandler{
-		Store:   store,
-		SMS:     smsProvider,
-		Payment: payment.NewMockPaymentService(),
+		Store:       store,
+		SMS:         smsProvider,
+		Payment:     payment.NewMockPaymentService(),
+		JWT:         auth.NewJWTManager("test-secret", 24*time.Hour),
+		OTP:         auth.NewOTPManager(5 * time.Minute),
+		RateLimiter: auth.NewRateLimiter(100, 1*time.Minute),
 	}
 }
 
-func NewAppHandlerWithServices(store database.Store, smsProvider sms.SMSProvider, payService payment.PaymentService) *AppHandler {
+func NewAppHandlerWithServices(store database.Store, smsProvider sms.SMSProvider, payService payment.PaymentService, jwtMgr *auth.JWTManager, otpMgr *auth.OTPManager, rateLimiter *auth.RateLimiter) *AppHandler {
 	if smsProvider == nil {
 		smsProvider = sms.NewMockProvider()
 	}
 	if payService == nil {
 		payService = payment.NewMockPaymentService()
 	}
+	if jwtMgr == nil {
+		jwtMgr = auth.NewJWTManager("default-secret", 24*time.Hour)
+	}
+	if otpMgr == nil {
+		otpMgr = auth.NewOTPManager(5 * time.Minute)
+	}
+	if rateLimiter == nil {
+		rateLimiter = auth.NewRateLimiter(60, 1*time.Minute)
+	}
 	return &AppHandler{
-		Store:   store,
-		SMS:     smsProvider,
-		Payment: payService,
+		Store:       store,
+		SMS:         smsProvider,
+		Payment:     payService,
+		JWT:         jwtMgr,
+		OTP:         otpMgr,
+		RateLimiter: rateLimiter,
 	}
 }
 
@@ -1295,3 +1317,106 @@ LIVE DOCTOR DATA:
 		"ai_summary": string(textPart),
 	})
 }
+
+// RequestOTP sends a 6-digit verification code to the user's phone via SMS
+func (h *AppHandler) RequestOTP(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PhoneNumber string `json:"phone_number"`
+		Role        string `json:"role"` // "patient", "doctor", "admin"
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	if req.PhoneNumber == "" {
+		http.Error(w, "phone_number is required", http.StatusBadRequest)
+		return
+	}
+
+	if req.Role == "" {
+		req.Role = "patient"
+	}
+
+	normalizedPhone, err := sms.NormalizeKenyanPhone(req.PhoneNumber)
+	if err != nil {
+		http.Error(w, "Invalid Kenyan phone number: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	otpCode, err := h.OTP.GenerateOTP(normalizedPhone, req.Role, "")
+	if err != nil {
+		http.Error(w, "Failed to generate OTP: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	// Dispatch OTP SMS message
+	if h.SMS != nil {
+		msg := fmt.Sprintf("Jambo! Your Taifa Care verification code is: %s. Valid for 5 minutes. Do not share this code.", otpCode)
+		go func() {
+			_ = h.SMS.SendSMS(context.Background(), normalizedPhone, msg)
+		}()
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"message":      "Verification OTP sent to your mobile phone",
+		"phone_number": normalizedPhone,
+		"expires_in":   "5 minutes",
+	})
+}
+
+// VerifyOTP checks the 6-digit code and issues a signed JWT token
+func (h *AppHandler) VerifyOTP(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PhoneNumber string `json:"phone_number"`
+		Code        string `json:"code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	if req.PhoneNumber == "" || req.Code == "" {
+		http.Error(w, "phone_number and code are required", http.StatusBadRequest)
+		return
+	}
+
+	claims, err := h.OTP.VerifyOTP(req.PhoneNumber, req.Code)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		json.NewEncoder(w).Encode(map[string]string{
+			"error": err.Error(),
+		})
+		return
+	}
+
+	token, err := h.JWT.SignToken(*claims)
+	if err != nil {
+		http.Error(w, "Failed to issue JWT token: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"message": "Authentication successful",
+		"token":   token,
+		"claims":  claims,
+	})
+}
+
+// GetCurrentUser returns the authenticated user claims from context
+func (h *AppHandler) GetCurrentUser(w http.ResponseWriter, r *http.Request) {
+	claims, exists := auth.GetClaims(r.Context())
+	if !exists {
+		http.Error(w, `{"error":"No authenticated user found"}`, http.StatusUnauthorized)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"user": claims,
+	})
+}
+
