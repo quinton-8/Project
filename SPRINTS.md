@@ -74,14 +74,14 @@
 ## 🏥 Sprint 2: Provider Onboarding, Pharmacies & Patient Registry
 **Objective:** Implement endpoints to register doctors, pharmacies, clinics, and patients per the Kisumu rollout plan.
 
-- [ ] **Task 2.1: Doctor & Clinic Enrollment API**
+- [x] **Task 2.1: Doctor & Clinic Enrollment API**
   - `POST /api/v1/doctors/enroll` — Register new independent or contractual pediatricians.
   - `PUT /api/v1/doctors/{id}/availability` — Manage available consultation slots.
   - `PUT /api/v1/doctors/{id}/profile` — Update clinic location coordinates, specialty, and contact details.
-- [ ] **Task 2.2: Pharmacy Registration API**
+- [x] **Task 2.2: Pharmacy Registration API**
   - `POST /api/v1/pharmacies` — Register local partner pharmacies in Kisumu for prescription referrals.
   - `GET /api/v1/pharmacies/nearest` — Find nearest pharmacy by patient geolocation.
-- [ ] **Task 2.3: Patient / Parent Registration & Saved Pickup Points**
+- [x] **Task 2.3: Patient / Parent Registration & Saved Pickup Points**
   - `POST /api/v1/clients/register` — Onboard parents/guardians with phone number and child details.
   - `PUT /api/v1/clients/{id}/pickup-points` — Save frequently used pickup points (e.g., estate gates, schools).
 
