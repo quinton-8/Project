@@ -16,16 +16,17 @@ func StartReminderJob(store *database.DataStore) {
 	fmt.Println("[WORKER] Background SMS reminder job started...")
 
 	// This infinite loop listens for the ticker
-	for {
-		<-ticker.C // Pauses here until 1 minute passes
-		checkAndSendReminders(store)
+	for range ticker.C {
+		CheckAndSendReminders(store)
 	}
 }
 
-func checkAndSendReminders(store *database.DataStore) {
+// CheckAndSendReminders checks confirmed appointments and triggers departure SMS alerts
+func CheckAndSendReminders(store *database.DataStore) {
 	now := time.Now()
+	appointments := store.GetAllAppointments()
 
-	for _, app := range store.Appointments {
+	for _, app := range appointments {
 		// Only look at confirmed appointments that haven't received an SMS yet
 		if app.Status == "confirmed" && !app.ReminderSent {
 			// If the current time has passed the target ReminderTime
@@ -36,7 +37,7 @@ func checkAndSendReminders(store *database.DataStore) {
 
 				// Mark as sent so we don't spam the user on the next tick
 				app.ReminderSent = true
-				store.UpdateAppointment(app)
+				_ = store.UpdateAppointment(app)
 			}
 		}
 	}
