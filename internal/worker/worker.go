@@ -1,46 +1,118 @@
 package worker
 
 import (
-	"fmt"
+	"context"
+	"log"
 	"time"
 
 	"github.com/quinton-8/project/internal/database"
+	"github.com/quinton-8/project/internal/sms"
 )
 
-// StartReminderJob runs infinitely in the background
+// StartReminderJob runs the background reminder checker with a default mock provider (backwards compatibility)
 func StartReminderJob(store database.Store) {
-	ticker := time.NewTicker(1 * time.Minute)
+	StartReminderJobWithContext(context.Background(), store, sms.NewMockProvider(), 1*time.Minute)
+}
+
+// StartReminderJobWithContext runs a resilient background worker with graceful shutdown and telecom SMS integration
+func StartReminderJobWithContext(ctx context.Context, store database.Store, smsProvider sms.SMSProvider, interval time.Duration) {
+	log.Printf("[WORKER] Started SMS Reminder Worker (interval: %v)\n", interval)
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	fmt.Println("[WORKER] Background SMS reminder job started...")
+	// Run initial check immediately
+	CheckAndSendReminders(ctx, store, smsProvider)
 
-	for range ticker.C {
-		CheckAndSendReminders(store)
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("[WORKER] SMS Reminder Worker stopped gracefully.")
+			return
+		case <-ticker.C:
+			CheckAndSendReminders(ctx, store, smsProvider)
+		}
 	}
 }
 
-// CheckAndSendReminders checks confirmed appointments and triggers departure SMS alerts
-func CheckAndSendReminders(store database.Store) {
-	now := time.Now()
+// CheckAndSendReminders queries due appointments and dispatches rich departure countdown SMS notifications
+func CheckAndSendReminders(ctx context.Context, store database.Store, smsProvider sms.SMSProvider) {
 	appointments, err := store.GetAllAppointments()
 	if err != nil {
-		fmt.Printf("[WORKER ERROR] Failed to fetch appointments: %v\n", err)
+		log.Printf("[WORKER ERROR] Failed to fetch appointments: %v\n", err)
 		return
 	}
 
+	now := time.Now()
+
 	for _, app := range appointments {
-		// Only look at confirmed appointments that haven't received an SMS yet
-		if app.Status == "confirmed" && !app.ReminderSent {
-			// If the current time has passed the target ReminderTime
-			if now.After(app.ReminderTime) || now.Equal(app.ReminderTime) {
+		// Only send if confirmed, not yet sent, and reminder time has arrived
+		if app.Status == "confirmed" && !app.ReminderSent && !app.ReminderTime.IsZero() && now.After(app.ReminderTime) {
+			client, err := store.GetClient(app.ClientID)
+			clientName := app.ClientID
+			phoneNumber := "0700000000"
+			if err == nil {
+				if client.Name != "" {
+					clientName = client.Name
+				}
+				if client.PhoneNumber != "" {
+					phoneNumber = client.PhoneNumber
+				}
+			}
 
-				// TODO: Integrate Africa's Talking or Twilio API here
-				fmt.Printf("\n[SMS TRIGGERED] -> Sending to Client %s: Time to leave for Doctor %s!\n", app.ClientID, app.DoctorID)
+			doc, err := store.GetDoctor(app.DoctorID)
+			docName := "your pediatrician"
+			clinicName := "the clinic"
+			if err == nil {
+				if doc.Name != "" {
+					docName = doc.Name
+				}
+				if doc.Hospital != "" {
+					clinicName = doc.Hospital
+				}
+			}
 
-				// Mark as sent so we don't spam the user on the next tick
-				app.ReminderSent = true
-				_ = store.UpdateAppointment(app)
+			message := sms.DepartureReminderTemplate(clientName, docName, clinicName, app.PickupPoint, app.ScheduledTime)
+
+			// Dispatch SMS with retry logic
+			sendErr := sendWithRetry(ctx, smsProvider, phoneNumber, message, 3)
+			if sendErr != nil {
+				log.Printf("[WORKER ERROR] Failed to send SMS to %s (%s) after retries: %v\n", clientName, phoneNumber, sendErr)
+				continue
+			}
+
+			// Mark as sent and persist state
+			app.ReminderSent = true
+			if err := store.UpdateAppointment(app); err != nil {
+				log.Printf("[WORKER ERROR] Failed to update appointment %s reminder state: %v\n", app.ID, err)
+			} else {
+				log.Printf("[WORKER] Successfully sent departure reminder for appointment %s to %s\n", app.ID, phoneNumber)
 			}
 		}
 	}
+}
+
+// sendWithRetry attempts SMS delivery with exponential backoff
+func sendWithRetry(ctx context.Context, provider sms.SMSProvider, to, message string, maxRetries int) error {
+	var lastErr error
+	backoff := 50 * time.Millisecond
+
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		err := provider.SendSMS(ctx, to, message)
+		if err == nil {
+			return nil
+		}
+
+		lastErr = err
+		if attempt < maxRetries {
+			time.Sleep(backoff)
+			backoff *= 2
+		}
+	}
+	return lastErr
 }

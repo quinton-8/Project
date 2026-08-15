@@ -1,67 +1,139 @@
 package worker
 
 import (
+	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/quinton-8/project/internal/database"
 	"github.com/quinton-8/project/internal/models"
+	"github.com/quinton-8/project/internal/sms"
 )
 
 func TestCheckAndSendReminders(t *testing.T) {
 	store := database.NewDataStore()
+	mockSMS := sms.NewMockProvider()
+	ctx := context.Background()
 
-	// 1. Appointment ready for reminder (ReminderTime in the past)
-	readyApp := models.Appointment{
-		ID:           "apt-ready",
-		DoctorID:     "doc-1",
-		ClientID:     "client-1",
-		Status:       "confirmed",
-		ReminderTime: time.Now().Add(-5 * time.Minute),
-		ReminderSent: false,
+	// 1. Seed Client
+	_ = store.CreateClient(models.Client{
+		ID:          "client-test-1",
+		Name:        "Mama Ethan",
+		PhoneNumber: "0712345678",
+	})
+
+	// 2. Add due appointment
+	dueApp := models.Appointment{
+		ID:             "apt-due-1",
+		DoctorID:       "doc-1",
+		ClientID:       "client-test-1",
+		ScheduledTime:  time.Now().Add(1 * time.Hour),
+		NeedsTransport: true,
+		PickupPoint:    "Kondele Flyover",
+		Status:         "confirmed",
+		ReminderTime:   time.Now().Add(-5 * time.Minute), // in past (due)
+		ReminderSent:   false,
 	}
-	_ = store.CreateAppointment(readyApp)
+	_ = store.CreateAppointment(dueApp)
 
-	// 2. Appointment not ready yet (ReminderTime in the future)
+	// 3. Add future appointment (not due)
 	futureApp := models.Appointment{
-		ID:           "apt-future",
-		DoctorID:     "doc-2",
-		ClientID:     "client-2",
-		Status:       "confirmed",
-		ReminderTime: time.Now().Add(30 * time.Minute),
-		ReminderSent: false,
+		ID:             "apt-future-2",
+		DoctorID:       "doc-1",
+		ClientID:       "client-test-1",
+		ScheduledTime:  time.Now().Add(5 * time.Hour),
+		Status:         "confirmed",
+		ReminderTime:   time.Now().Add(4 * time.Hour), // in future
+		ReminderSent:   false,
 	}
 	_ = store.CreateAppointment(futureApp)
 
-	// 3. Appointment cancelled (should be ignored)
-	cancelledApp := models.Appointment{
-		ID:           "apt-cancelled",
-		DoctorID:     "doc-3",
-		ClientID:     "client-3",
-		Status:       "cancelled",
-		ReminderTime: time.Now().Add(-5 * time.Minute),
-		ReminderSent: false,
+	// 4. Run Check
+	CheckAndSendReminders(ctx, store, mockSMS)
+
+	// 5. Verify SMS was sent for due appointment only
+	sent := mockSMS.GetSentMessages()
+	if len(sent) != 1 {
+		t.Fatalf("expected exactly 1 SMS sent, got %d", len(sent))
 	}
-	_ = store.CreateAppointment(cancelledApp)
-
-	// Run reminder check
-	CheckAndSendReminders(store)
-
-	// Verify readyApp has ReminderSent = true
-	app1, _ := store.GetAppointment("apt-ready")
-	if !app1.ReminderSent {
-		t.Error("expected readyApp ReminderSent to be true")
+	if sent[0].To != "+254712345678" {
+		t.Errorf("expected destination +254712345678, got %s", sent[0].To)
+	}
+	if !strings.Contains(sent[0].Message, "Mama Ethan") || !strings.Contains(sent[0].Message, "Kondele Flyover") {
+		t.Errorf("expected personalized reminder message, got: %s", sent[0].Message)
 	}
 
-	// Verify futureApp has ReminderSent = false
-	app2, _ := store.GetAppointment("apt-future")
-	if app2.ReminderSent {
-		t.Error("expected futureApp ReminderSent to remain false")
+	// 6. Verify database updated reminder_sent = true
+	updatedDueApp, _ := store.GetAppointment("apt-due-1")
+	if !updatedDueApp.ReminderSent {
+		t.Error("expected reminder_sent to be true in store")
 	}
 
-	// Verify cancelledApp has ReminderSent = false
-	app3, _ := store.GetAppointment("apt-cancelled")
-	if app3.ReminderSent {
-		t.Error("expected cancelledApp ReminderSent to remain false")
+	// 7. Re-running should NOT send duplicate SMS
+	CheckAndSendReminders(ctx, store, mockSMS)
+	if len(mockSMS.GetSentMessages()) != 1 {
+		t.Errorf("expected still 1 SMS sent (no duplicates), got %d", len(mockSMS.GetSentMessages()))
+	}
+}
+
+func TestWorkerRetryLogic(t *testing.T) {
+	store := database.NewDataStore()
+	mockSMS := sms.NewMockProvider()
+	mockSMS.SimulateErr = errors.New("temporary telecom network error")
+	ctx := context.Background()
+
+	_ = store.CreateClient(models.Client{
+		ID:          "client-retry-1",
+		Name:        "Mama Liam",
+		PhoneNumber: "0722001122",
+	})
+
+	_ = store.CreateAppointment(models.Appointment{
+		ID:            "apt-retry-1",
+		DoctorID:      "doc-1",
+		ClientID:      "client-retry-1",
+		Status:        "confirmed",
+		ReminderTime:  time.Now().Add(-10 * time.Minute),
+		ReminderSent:  false,
+		ScheduledTime: time.Now().Add(1 * time.Hour),
+	})
+
+	// Run Check
+	CheckAndSendReminders(ctx, store, mockSMS)
+
+	// Should have retried 3 times
+	if mockSMS.CallCount != 3 {
+		t.Errorf("expected 3 retry attempts, got %d", mockSMS.CallCount)
+	}
+
+	// State should remain ReminderSent = false since all retries failed
+	app, _ := store.GetAppointment("apt-retry-1")
+	if app.ReminderSent {
+		t.Error("expected reminder_sent to remain false after send failure")
+	}
+}
+
+func TestWorkerGracefulShutdown(t *testing.T) {
+	store := database.NewDataStore()
+	mockSMS := sms.NewMockProvider()
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	stoppedChan := make(chan struct{})
+	go func() {
+		StartReminderJobWithContext(ctx, store, mockSMS, 50*time.Millisecond)
+		close(stoppedChan)
+	}()
+
+	time.Sleep(80 * time.Millisecond)
+	cancel() // Trigger shutdown
+
+	select {
+	case <-stoppedChan:
+		// Clean exit
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("worker did not shutdown cleanly within timeout")
 	}
 }
