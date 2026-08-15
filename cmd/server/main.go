@@ -13,6 +13,7 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/quinton-8/project/internal/database"
 	"github.com/quinton-8/project/internal/handlers"
+	"github.com/quinton-8/project/internal/payment"
 	"github.com/quinton-8/project/internal/sms"
 	"github.com/quinton-8/project/internal/worker"
 )
@@ -49,8 +50,25 @@ func main() {
 		smsProvider = sms.NewMockProvider()
 	}
 
-	// Initialize handlers with the store and SMS provider
-	appHandlers := handlers.NewAppHandlerWithSMS(store, smsProvider)
+	// Initialize M-Pesa Daraja Payment Service
+	var paymentService payment.PaymentService
+	darajaKey := os.Getenv("DARAJA_CONSUMER_KEY")
+	darajaSecret := os.Getenv("DARAJA_CONSUMER_SECRET")
+	darajaPasskey := os.Getenv("DARAJA_PASSKEY")
+	darajaShortCode := os.Getenv("DARAJA_SHORTCODE")
+	darajaCallback := os.Getenv("DARAJA_CALLBACK_URL")
+	isSandbox := os.Getenv("DARAJA_ENV") != "production"
+
+	if darajaKey != "" && darajaSecret != "" {
+		log.Println("[PAYMENT] Initializing Safaricom Daraja M-Pesa Gateway")
+		paymentService = payment.NewDarajaClient(darajaKey, darajaSecret, darajaPasskey, darajaShortCode, darajaCallback, isSandbox)
+	} else {
+		log.Println("[PAYMENT] No Daraja credentials found. Initializing in-memory Mock Payment Service.")
+		paymentService = payment.NewMockPaymentService()
+	}
+
+	// Initialize handlers with the store, SMS provider, and Payment service
+	appHandlers := handlers.NewAppHandlerWithServices(store, smsProvider, paymentService)
 
 	mux := http.NewServeMux()
 
@@ -85,6 +103,18 @@ func main() {
 	mux.HandleFunc("POST /appointments/book", appHandlers.BookAppointment)
 	mux.HandleFunc("POST /appointments/confirm", appHandlers.ConfirmAppointment)
 	mux.HandleFunc("POST /appointments/cancel", appHandlers.CancelAppointment)
+
+	// M-Pesa Daraja Payments (Sprint 5)
+	mux.HandleFunc("POST /payments/stkpush", appHandlers.InitiateSTKPush)
+	mux.HandleFunc("POST /payments/callback", appHandlers.PaymentCallback)
+	mux.HandleFunc("GET /payments/status", appHandlers.GetPaymentStatus)
+
+	// Health Card & Insurance Verification (Sprint 5)
+	mux.HandleFunc("POST /insurance/verify", appHandlers.VerifyInsurance)
+
+	// Transport Logistics & Departure Dispatch (Sprint 5)
+	mux.HandleFunc("POST /transport/dispatch", appHandlers.DispatchTransport)
+	mux.HandleFunc("POST /transport/acknowledge-departure", appHandlers.AcknowledgeDeparture)
 
 	// AI Recommendation Route
 	mux.HandleFunc("GET /ai/recommend", appHandlers.AIRecommendDoctors)

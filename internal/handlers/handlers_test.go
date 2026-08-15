@@ -207,7 +207,7 @@ func TestDoctorAndHospitalCongestion(t *testing.T) {
 		t.Errorf("invalid congestion response: %+v", docCongestion)
 	}
 
-	// 2. Hospital Congestion
+	// 2. Hospital Congestion (URL Encoded)
 	hospReq := httptest.NewRequest(http.MethodGet, "/hospitals/congestion?hospital_name=Aga+Khan+Hospital+Kisumu", nil)
 	hospRec := httptest.NewRecorder()
 	handler.GetHospitalCongestion(hospRec, hospReq)
@@ -312,6 +312,194 @@ func TestWaitlistAndCancellationReallocation(t *testing.T) {
 	entries, _ := store.GetWaitlistByDoctor("doc-1")
 	if len(entries) > 0 && entries[0].Status != "allocated" {
 		t.Errorf("expected waitlist entry status 'allocated', got '%s'", entries[0].Status)
+	}
+}
+
+func TestPaymentsAndDarajaFlow(t *testing.T) {
+	handler, store := setupTestHandler()
+
+	// 1. Create Appointment
+	app := models.Appointment{
+		ID:            "apt-pay-1",
+		DoctorID:      "doc-1",
+		ClientID:      "client-pay-1",
+		ScheduledTime: time.Now().Add(2 * time.Hour),
+		TotalPayable:  500.0,
+		Status:        "pending_confirmation",
+		PaymentStatus: "unpaid",
+	}
+	_ = store.CreateAppointment(app)
+
+	// 2. Initiate STK Push
+	stkReqPayload := map[string]interface{}{
+		"appointment_id": "apt-pay-1",
+		"phone_number":   "0712345678",
+		"amount":         500.0,
+	}
+	stkBody, _ := json.Marshal(stkReqPayload)
+	stkReq := httptest.NewRequest(http.MethodPost, "/payments/stkpush", bytes.NewReader(stkBody))
+	stkRec := httptest.NewRecorder()
+	handler.InitiateSTKPush(stkRec, stkReq)
+
+	if stkRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on STK push, got %d: %s", stkRec.Code, stkRec.Body.String())
+	}
+
+	var stkRes struct {
+		CheckoutRequestID string  `json:"checkout_request_id"`
+		Amount            float64 `json:"amount"`
+	}
+	json.NewDecoder(stkRec.Body).Decode(&stkRes)
+	if stkRes.CheckoutRequestID == "" {
+		t.Fatal("expected non-empty checkout_request_id")
+	}
+
+	// 3. Check Payment Status
+	statusReq := httptest.NewRequest(http.MethodGet, "/payments/status?checkout_request_id="+stkRes.CheckoutRequestID, nil)
+	statusRec := httptest.NewRecorder()
+	handler.GetPaymentStatus(statusRec, statusReq)
+
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on payment status, got %d", statusRec.Code)
+	}
+
+	// 4. Test Callback Webhook
+	callbackPayload := `{
+		"Body": {
+			"stkCallback": {
+				"MerchantRequestID": "29115-34620561-1",
+				"CheckoutRequestID": "` + stkRes.CheckoutRequestID + `",
+				"ResultCode": 0,
+				"ResultDesc": "The service request is processed successfully.",
+				"CallbackMetadata": {
+					"Item": [
+						{"Name": "Amount", "Value": 500.00},
+						{"Name": "MpesaReceiptNumber", "Value": "QK12345678"},
+						{"Name": "PhoneNumber", "Value": 254712345678}
+					]
+				}
+			}
+		}
+	}`
+
+	cbReq := httptest.NewRequest(http.MethodPost, "/payments/callback", bytes.NewReader([]byte(callbackPayload)))
+	cbRec := httptest.NewRecorder()
+	handler.PaymentCallback(cbRec, cbReq)
+
+	if cbRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on callback webhook, got %d", cbRec.Code)
+	}
+
+	// Verify Appointment is now marked as paid
+	updatedApp, _ := store.GetAppointment("apt-pay-1")
+	if updatedApp.PaymentStatus != "paid" {
+		t.Errorf("expected appointment payment_status to be 'paid', got %s", updatedApp.PaymentStatus)
+	}
+}
+
+func TestInsuranceVerificationAndCheckupDiscounts(t *testing.T) {
+	handler, store := setupTestHandler()
+
+	_ = store.CreateClient(models.Client{
+		ID:   "parent-ins-1",
+		Name: "Grace Anyango",
+	})
+
+	// 1. Initial Checkup (100% discount waiver)
+	insReqPayload := map[string]interface{}{
+		"client_id":          "parent-ins-1",
+		"insurance_provider": "SHA",
+		"member_number":      "SHA-778899",
+		"is_initial_checkup": true,
+	}
+	insBody, _ := json.Marshal(insReqPayload)
+	insReq := httptest.NewRequest(http.MethodPost, "/insurance/verify", bytes.NewReader(insBody))
+	insRec := httptest.NewRecorder()
+	handler.VerifyInsurance(insRec, insReq)
+
+	if insRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on insurance verify, got %d: %s", insRec.Code, insRec.Body.String())
+	}
+
+	var insRes struct {
+		StandardFee          float64 `json:"standard_fee"`
+		DiscountApplied      float64 `json:"discount_applied"`
+		PatientPayableAmount float64 `json:"patient_payable_amount"`
+		IsInitialCheckup     bool    `json:"is_initial_checkup"`
+	}
+	json.NewDecoder(insRec.Body).Decode(&insRes)
+	if insRes.PatientPayableAmount != 0.0 || insRes.DiscountApplied != 1500.0 {
+		t.Errorf("expected 0 payable for initial checkup, got %+v", insRes)
+	}
+
+	// 2. Book appointment with initial checkup
+	bookPayload := models.Appointment{
+		DoctorID:         "doc-1",
+		ClientID:         "parent-ins-1",
+		ScheduledTime:    time.Now().Add(3 * time.Hour),
+		IsInitialCheckup: true,
+		NeedsTransport:   true,
+		TransportCost:    200.0,
+	}
+	bookBody, _ := json.Marshal(bookPayload)
+	bookReq := httptest.NewRequest(http.MethodPost, "/appointments/book", bytes.NewReader(bookBody))
+	bookRec := httptest.NewRecorder()
+	handler.BookAppointment(bookRec, bookReq)
+
+	var bookRes struct {
+		Appointment models.Appointment `json:"appointment"`
+	}
+	json.NewDecoder(bookRec.Body).Decode(&bookRes)
+	if bookRes.Appointment.TotalPayable != 200.0 || bookRes.Appointment.PaymentStatus != "waived" {
+		t.Errorf("expected total payable 200 (transport only) with waived consult, got %+v", bookRes.Appointment)
+	}
+}
+
+func TestTransportDispatchAndDepartureAck(t *testing.T) {
+	handler, store := setupTestHandler()
+
+	app := models.Appointment{
+		ID:             "apt-trans-1",
+		DoctorID:       "doc-1",
+		ClientID:       "client-trans-1",
+		ScheduledTime:  time.Now().Add(2 * time.Hour),
+		NeedsTransport: true,
+		PickupPoint:    "Kisumu Mega City Gate",
+		TransportCost:  300.0,
+		Status:         "confirmed",
+	}
+	_ = store.CreateAppointment(app)
+
+	// 1. Dispatch Transport
+	dispPayload := map[string]string{
+		"appointment_id":       "apt-trans-1",
+		"driver_name":          "James Otieno",
+		"driver_phone":         "+254711998877",
+		"vehicle_registration": "KDF 123A",
+	}
+	dispBody, _ := json.Marshal(dispPayload)
+	dispReq := httptest.NewRequest(http.MethodPost, "/transport/dispatch", bytes.NewReader(dispBody))
+	dispRec := httptest.NewRecorder()
+	handler.DispatchTransport(dispRec, dispReq)
+
+	if dispRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created on transport dispatch, got %d: %s", dispRec.Code, dispRec.Body.String())
+	}
+
+	// 2. Acknowledge Departure
+	ackPayload := map[string]string{"appointment_id": "apt-trans-1"}
+	ackBody, _ := json.Marshal(ackPayload)
+	ackReq := httptest.NewRequest(http.MethodPost, "/transport/acknowledge-departure", bytes.NewReader(ackBody))
+	ackRec := httptest.NewRecorder()
+	handler.AcknowledgeDeparture(ackRec, ackReq)
+
+	if ackRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on departure ack, got %d: %s", ackRec.Code, ackRec.Body.String())
+	}
+
+	ride, err := store.GetTransportRide("apt-trans-1")
+	if err != nil || ride.Status != "departed" {
+		t.Errorf("expected ride status 'departed', got %+v (err: %v)", ride, err)
 	}
 }
 
@@ -591,9 +779,9 @@ func TestHandlerSMSNotifications(t *testing.T) {
 	_ = store.CreateAppointment(bookApp)
 
 	confirmPayload := map[string]interface{}{
-		"appointment_id": "apt-sms-1",
-		"departure_time": time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339),
-		"reminder_mode":  "custom",
+		"appointment_id":       "apt-sms-1",
+		"departure_time":       time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339),
+		"reminder_mode":        "custom",
 		"custom_reminder_mins": 30,
 	}
 	body, _ := json.Marshal(confirmPayload)
@@ -613,4 +801,3 @@ func TestHandlerSMSNotifications(t *testing.T) {
 		t.Error("expected booking confirmation SMS to be dispatched")
 	}
 }
-

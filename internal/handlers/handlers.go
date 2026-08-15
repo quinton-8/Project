@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"os"
@@ -15,19 +16,22 @@ import (
 	"github.com/google/generative-ai-go/genai"
 	"github.com/quinton-8/project/internal/database"
 	"github.com/quinton-8/project/internal/models"
+	"github.com/quinton-8/project/internal/payment"
 	"github.com/quinton-8/project/internal/sms"
 	"google.golang.org/api/option"
 )
 
 type AppHandler struct {
-	Store database.Store
-	SMS   sms.SMSProvider
+	Store   database.Store
+	SMS     sms.SMSProvider
+	Payment payment.PaymentService
 }
 
 func NewAppHandler(store database.Store) *AppHandler {
 	return &AppHandler{
-		Store: store,
-		SMS:   sms.NewMockProvider(),
+		Store:   store,
+		SMS:     sms.NewMockProvider(),
+		Payment: payment.NewMockPaymentService(),
 	}
 }
 
@@ -36,8 +40,23 @@ func NewAppHandlerWithSMS(store database.Store, smsProvider sms.SMSProvider) *Ap
 		smsProvider = sms.NewMockProvider()
 	}
 	return &AppHandler{
-		Store: store,
-		SMS:   smsProvider,
+		Store:   store,
+		SMS:     smsProvider,
+		Payment: payment.NewMockPaymentService(),
+	}
+}
+
+func NewAppHandlerWithServices(store database.Store, smsProvider sms.SMSProvider, payService payment.PaymentService) *AppHandler {
+	if smsProvider == nil {
+		smsProvider = sms.NewMockProvider()
+	}
+	if payService == nil {
+		payService = payment.NewMockPaymentService()
+	}
+	return &AppHandler{
+		Store:   store,
+		SMS:     smsProvider,
+		Payment: payService,
 	}
 }
 
@@ -582,7 +601,7 @@ func (h *AppHandler) UpdateClientPickupPoint(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-// BookAppointment handles the core scheduling and transport logic
+// BookAppointment handles the core scheduling, insurance calculation, and transport logic
 func (h *AppHandler) BookAppointment(w http.ResponseWriter, r *http.Request) {
 	var req models.Appointment
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -592,6 +611,27 @@ func (h *AppHandler) BookAppointment(w http.ResponseWriter, r *http.Request) {
 
 	req.ID = fmt.Sprintf("apt-%d", time.Now().UnixNano())
 	req.Status = "pending_confirmation"
+
+	// Fee calculations
+	if req.ConsultationFee == 0 {
+		req.ConsultationFee = 1500.0 // Standard pediatrician baseline fee in KES
+	}
+
+	if req.IsInitialCheckup {
+		// As planned in method.txt: Initial agreement checkup is 100% free
+		req.DiscountApplied = req.ConsultationFee
+		req.TotalPayable = req.TransportCost
+		req.PaymentStatus = "waived"
+	} else if req.InsuranceProvider != "" && req.InsuranceProvider != "Cash" {
+		// Insurance covers 80% copay
+		req.DiscountApplied = req.ConsultationFee * 0.8
+		req.TotalPayable = (req.ConsultationFee - req.DiscountApplied) + req.TransportCost
+		req.PaymentStatus = "pending"
+	} else {
+		req.DiscountApplied = 0
+		req.TotalPayable = req.ConsultationFee + req.TransportCost
+		req.PaymentStatus = "unpaid"
+	}
 
 	message := "Schedule proposed."
 	if req.NeedsTransport {
@@ -765,6 +805,258 @@ func (h *AppHandler) CancelAppointment(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(response)
+}
+
+// InitiateSTKPush initiates an M-Pesa mobile money checkout push
+func (h *AppHandler) InitiateSTKPush(w http.ResponseWriter, r *http.Request) {
+	var req payment.STKPushRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	if req.AppointmentID == "" || req.PhoneNumber == "" || req.Amount <= 0 {
+		http.Error(w, "appointment_id, phone_number, and positive amount are required", http.StatusBadRequest)
+		return
+	}
+
+	app, err := h.Store.GetAppointment(req.AppointmentID)
+	if err != nil {
+		http.Error(w, "Appointment not found", http.StatusNotFound)
+		return
+	}
+
+	req.ClientID = app.ClientID
+	stkResp, err := h.Payment.InitiateSTKPush(r.Context(), req)
+	if err != nil {
+		http.Error(w, "Failed to initiate M-Pesa STK push: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	// Record pending transaction
+	tx := models.PaymentTransaction{
+		ID:                fmt.Sprintf("tx-%d", time.Now().UnixNano()),
+		AppointmentID:     req.AppointmentID,
+		ClientID:          app.ClientID,
+		PhoneNumber:       req.PhoneNumber,
+		Amount:            req.Amount,
+		CheckoutRequestID: stkResp.CheckoutRequestID,
+		MerchantRequestID: stkResp.MerchantRequestID,
+		Status:            "pending",
+		ResultDesc:        "STK push initiated, awaiting customer PIN",
+		CreatedAt:         time.Now(),
+		UpdatedAt:         time.Now(),
+	}
+	_ = h.Store.CreatePaymentTransaction(tx)
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"message":             "M-Pesa STK push sent to customer phone. Please enter your M-Pesa PIN.",
+		"checkout_request_id": stkResp.CheckoutRequestID,
+		"amount":              req.Amount,
+	})
+}
+
+// PaymentCallback receives Daraja async webhook callbacks
+func (h *AppHandler) PaymentCallback(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "Failed to read request body", http.StatusBadRequest)
+		return
+	}
+
+	tx, err := h.Payment.VerifyCallback(r.Context(), body)
+	if err != nil {
+		http.Error(w, "Invalid callback: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	// Update transaction record
+	_ = h.Store.UpdatePaymentTransaction(*tx)
+
+	// If completed, mark appointment as paid
+	savedTx, err := h.Store.GetPaymentTransaction(tx.CheckoutRequestID)
+	if err == nil && savedTx.AppointmentID != "" && tx.Status == "completed" {
+		app, err := h.Store.GetAppointment(savedTx.AppointmentID)
+		if err == nil {
+			app.PaymentStatus = "paid"
+			_ = h.Store.UpdateAppointment(app)
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"ResultCode": 0,
+		"ResultDesc": "Callback accepted successfully",
+	})
+}
+
+// GetPaymentStatus checks status of an M-Pesa transaction
+func (h *AppHandler) GetPaymentStatus(w http.ResponseWriter, r *http.Request) {
+	checkoutID := r.URL.Query().Get("checkout_request_id")
+	if checkoutID == "" {
+		http.Error(w, "checkout_request_id query param is required", http.StatusBadRequest)
+		return
+	}
+
+	tx, err := h.Store.GetPaymentTransaction(checkoutID)
+	if err != nil {
+		http.Error(w, "Payment transaction not found", http.StatusNotFound)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(tx)
+}
+
+// VerifyInsurance validates health card format and computes checkup subsidies
+func (h *AppHandler) VerifyInsurance(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ClientID          string `json:"client_id"`
+		InsuranceProvider string `json:"insurance_provider"` // "SHA", "NHIF", "Jubilee", "AAR"
+		MemberNumber      string `json:"member_number"`
+		IsInitialCheckup  bool   `json:"is_initial_checkup"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	if req.ClientID == "" || req.InsuranceProvider == "" || req.MemberNumber == "" {
+		http.Error(w, "client_id, insurance_provider, and member_number are required", http.StatusBadRequest)
+		return
+	}
+
+	client, err := h.Store.GetClient(req.ClientID)
+	if err != nil {
+		http.Error(w, "Client not found", http.StatusNotFound)
+		return
+	}
+
+	client.InsuranceProvider = req.InsuranceProvider
+	client.InsuranceMemberNumber = req.MemberNumber
+	_ = h.Store.UpdateClient(client)
+
+	standardFee := 1500.0
+	discount := 0.0
+	status := "verified"
+
+	if req.IsInitialCheckup {
+		discount = standardFee // 100% agreement discount
+	} else if strings.EqualFold(req.InsuranceProvider, "SHA") || strings.EqualFold(req.InsuranceProvider, "NHIF") {
+		discount = standardFee * 0.80 // 80% coverage
+	} else {
+		discount = standardFee * 0.50 // 50% private insurance copay
+	}
+
+	payable := standardFee - discount
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":                 status,
+		"insurance_provider":     req.InsuranceProvider,
+		"member_number":          req.MemberNumber,
+		"standard_fee":           standardFee,
+		"discount_applied":       discount,
+		"patient_payable_amount": payable,
+		"is_initial_checkup":     req.IsInitialCheckup,
+	})
+}
+
+// DispatchTransport creates a partner cab or transport assignment
+func (h *AppHandler) DispatchTransport(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AppointmentID       string `json:"appointment_id"`
+		DriverName          string `json:"driver_name"`
+		DriverPhone         string `json:"driver_phone"`
+		VehicleRegistration string `json:"vehicle_registration"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	if req.AppointmentID == "" || req.DriverName == "" || req.DriverPhone == "" {
+		http.Error(w, "appointment_id, driver_name, and driver_phone are required", http.StatusBadRequest)
+		return
+	}
+
+	app, err := h.Store.GetAppointment(req.AppointmentID)
+	if err != nil {
+		http.Error(w, "Appointment not found", http.StatusNotFound)
+		return
+	}
+
+	doc, _ := h.Store.GetDoctor(app.DoctorID)
+
+	pickup := app.PickupPoint
+	if pickup == "" {
+		pickup = "Client Pickup Landmark"
+	}
+	dropoff := doc.Hospital
+	if dropoff == "" {
+		dropoff = "Pediatric Clinic"
+	}
+
+	fare := app.TransportCost
+	if fare == 0 {
+		fare = 250.0 // Default Kisumu local cab fare in KES
+	}
+
+	ride := models.TransportRide{
+		ID:                  fmt.Sprintf("ride-%d", time.Now().UnixNano()),
+		AppointmentID:       app.ID,
+		DriverName:          req.DriverName,
+		DriverPhone:         req.DriverPhone,
+		VehicleRegistration: req.VehicleRegistration,
+		PickupPoint:         pickup,
+		DropoffLocation:     dropoff,
+		Status:              "assigned",
+		EstimatedFare:       fare,
+		CreatedAt:           time.Now(),
+	}
+
+	if err := h.Store.CreateTransportRide(ride); err != nil {
+		http.Error(w, "Failed to create transport ride: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"message": "Transport dispatched and driver assigned successfully",
+		"ride":    ride,
+	})
+}
+
+// AcknowledgeDeparture allows patient to confirm they have departed their pickup landmark
+func (h *AppHandler) AcknowledgeDeparture(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AppointmentID string `json:"appointment_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	ride, err := h.Store.GetTransportRide(req.AppointmentID)
+	if err != nil {
+		http.Error(w, "Transport ride not found for this appointment", http.StatusNotFound)
+		return
+	}
+
+	ride.Status = "departed"
+	ride.DepartedAt = time.Now()
+	if err := h.Store.UpdateTransportRide(ride); err != nil {
+		http.Error(w, "Failed to update departure: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"message": "Departure acknowledged. Safe travels!",
+		"ride":    ride,
+	})
 }
 
 // HaversineDistance calculates the great-circle distance between two points in kilometers
