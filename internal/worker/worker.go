@@ -8,23 +8,25 @@ import (
 )
 
 // StartReminderJob runs infinitely in the background
-func StartReminderJob(store *database.DataStore) {
-	// Create a ticker that fires exactly once per minute
+func StartReminderJob(store database.Store) {
 	ticker := time.NewTicker(1 * time.Minute)
 	defer ticker.Stop()
 
 	fmt.Println("[WORKER] Background SMS reminder job started...")
 
-	// This infinite loop listens for the ticker
 	for range ticker.C {
 		CheckAndSendReminders(store)
 	}
 }
 
 // CheckAndSendReminders checks confirmed appointments and triggers departure SMS alerts
-func CheckAndSendReminders(store *database.DataStore) {
+func CheckAndSendReminders(store database.Store) {
 	now := time.Now()
-	appointments := store.GetAllAppointments()
+	appointments, err := store.GetAllAppointments()
+	if err != nil {
+		fmt.Printf("[WORKER ERROR] Failed to fetch appointments: %v\n", err)
+		return
+	}
 
 	for _, app := range appointments {
 		// Only look at confirmed appointments that haven't received an SMS yet

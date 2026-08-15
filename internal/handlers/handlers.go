@@ -18,10 +18,10 @@ import (
 )
 
 type AppHandler struct {
-	Store *database.DataStore
+	Store database.Store
 }
 
-func NewAppHandler(store *database.DataStore) *AppHandler {
+func NewAppHandler(store database.Store) *AppHandler {
 	return &AppHandler{Store: store}
 }
 
@@ -39,7 +39,11 @@ func (h *AppHandler) GetDoctors(w http.ResponseWriter, r *http.Request) {
 		city = "Kisumu"
 	}
 
-	doctors := h.Store.GetAvailableDoctors(city)
+	doctors, err := h.Store.GetAvailableDoctors(city)
+	if err != nil {
+		http.Error(w, "Failed to retrieve doctors: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(doctors)
@@ -206,7 +210,12 @@ func (h *AppHandler) GetNearestHospitals(w http.ResponseWriter, r *http.Request)
 		DistanceKM float64 `json:"distance_km"`
 	}
 
-	hospitals := h.Store.GetAllHospitals()
+	hospitals, err := h.Store.GetAllHospitals()
+	if err != nil {
+		http.Error(w, "Failed to retrieve hospitals: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
 	results := make([]HospitalWithDistance, 0, len(hospitals))
 	for _, hosp := range hospitals {
 		dist := HaversineDistance(userLat, userLng, hosp.Lat, hosp.Lng)
@@ -245,7 +254,12 @@ func (h *AppHandler) SmartMatchDoctors(w http.ResponseWriter, r *http.Request) {
 		TotalTimeToSeen int     `json:"total_time_to_seen_mins"`
 	}
 
-	doctors := h.Store.GetAllDoctors()
+	doctors, err := h.Store.GetAllDoctors()
+	if err != nil {
+		http.Error(w, "Failed to retrieve doctors: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
 	var allResults []SmartMatchResult
 	for _, doc := range doctors {
 		if doc.City == "Kisumu" && doc.IsEnrolled {
@@ -327,7 +341,12 @@ func (h *AppHandler) AIRecommendDoctors(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var availableData string
-	doctors := h.Store.GetAllDoctors()
+	doctors, err := h.Store.GetAllDoctors()
+	if err != nil {
+		http.Error(w, "Failed to retrieve doctors: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
 	for _, doc := range doctors {
 		if doc.City == "Kisumu" && doc.IsEnrolled {
 			dist := HaversineDistance(userLat, userLng, doc.Lat, doc.Lng)
