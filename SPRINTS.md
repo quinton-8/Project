@@ -106,13 +106,13 @@
 ## 📲 Sprint 4: Production SMS Gateway & Reliable Worker Job
 **Objective:** Replace console placeholder logs with live telecom SMS integration (Africa's Talking / Twilio).
 
-- [ ] **Task 4.1: Africa's Talking / Twilio SMS Provider Client**
+- [x] **Task 4.1: Africa's Talking / Twilio SMS Provider Client**
   - Implement SMS sender service supporting local Kenyan phone formats (`+254...`).
   - Configure SMS templates for:
     - Booking confirmations
     - Departure time countdown reminders ("Time to leave for Dr. X at Y clinic")
     - Spot opening alerts for waitlisted patients
-- [ ] **Task 4.2: Resilient Background Worker (`internal/worker/worker.go`)**
+- [x] **Task 4.2: Resilient Background Worker (`internal/worker/worker.go`)**
   - Update `StartReminderJob` with database query locking (prevent duplicate SMS on parallel worker instances).
   - Add exponential backoff and retry handling for failed SMS dispatches.
   - Implement graceful shutdown with context cancellation (`context.Context`).
