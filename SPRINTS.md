@@ -90,13 +90,13 @@
 ## ⏱️ Sprint 3: Dynamic Queue Management & Cancellation Spot Reallocation
 **Objective:** Enable real-time clinic congestion tracking, walk-in management, and automated spot reassignments.
 
-- [ ] **Task 3.1: Live Queue Updates & Walk-In Patient Valuation**
+- [x] **Task 3.1: Live Queue Updates & Walk-In Patient Valuation**
   - `PATCH /api/v1/doctors/{id}/queue` — Allow doctor/receptionist to increment/decrement live queue count.
   - `POST /api/v1/doctors/{id}/walk-in` — Register walk-in patients and dynamically recalculate next available appointment slots.
-- [ ] **Task 3.2: Real-Time Congestion & Waiting Index API**
+- [x] **Task 3.2: Real-Time Congestion & Waiting Index API**
   - `GET /api/v1/doctors/{id}/congestion` — Return real-time estimated wait time and congestion score.
   - `GET /api/v1/hospitals/{id}/congestion` — Aggregate clinic queue metrics for facility overview.
-- [ ] **Task 3.3: Waitlist & Cancellation Cascade Engine**
+- [x] **Task 3.3: Waitlist & Cancellation Cascade Engine**
   - When an appointment is marked `cancelled` in `CancelAppointment`:
     - Automatically check if there are pending waitlisted clients for that doctor.
     - Reserve the newly freed slot for the next incoming patient and trigger an instant SMS notification.
