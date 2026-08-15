@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Marketing QR Poster Generator — Taifa Care Kisumu Pilot</title>
+  <link rel="stylesheet" href="/app.css">
+  <style>
+    .poster-preview {
+      background: white;
+      border: 3px solid #064E3B;
+      border-radius: 16px;
+      padding: 2.5rem;
+      max-width: 500px;
+      margin: 2rem auto;
+      box-shadow: var(--shadow-xl);
+      text-align: center;
+      position: relative;
+    }
+    .poster-tag {
+      background: #064E3B;
+      color: white;
+      font-weight: 800;
+      padding: 0.35rem 1rem;
+      border-radius: 9999px;
+      display: inline-block;
+      font-size: 0.85rem;
+      letter-spacing: 0.05em;
+      margin-bottom: 1rem;
+    }
+    .poster-qr-box {
+      background: #F8FAF9;
+      border: 2px dashed #0D9488;
+      border-radius: 12px;
+      padding: 1.5rem;
+      display: inline-block;
+      margin: 1.25rem 0;
+    }
+    @media print {
+      body * { visibility: hidden; }
+      .poster-preview, .poster-preview * { visibility: visible; }
+      .poster-preview { position: absolute; left: 0; top: 0; width: 100%; border: none; box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="navbar">
+    <div class="container nav-content">
+      <a href="/" class="brand">
+        <div class="brand-icon">✚</div>
+        <div>
+          <span class="brand-name">Taifa Care</span>
+          <span class="brand-tag">School & Hospital Campaign</span>
+        </div>
+      </a>
+      <nav class="nav-links">
+        <a href="/" class="nav-link">Patient App</a>
+        <a href="/doctor.html" class="nav-link">Doctor Dashboard</a>
+        <a href="/qr-generator.html" class="nav-link active">School Posters (QR)</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container" style="padding-top:2rem; padding-bottom:3rem;">
+    <div style="max-width:650px; margin:0 auto;">
+      <h2 style="font-family:var(--font-display); font-size:1.75rem; color:var(--teal-950); margin-bottom:0.5rem; text-align:center;">
+        Dynamic Marketing Poster Generator
+      </h2>
+      <p style="color:var(--text-muted); text-align:center; font-size:0.95rem; margin-bottom:2rem;">
+        Generate trackable QR code posters for Kisumu primary schools, kindergartens, and partner clinic waiting bays.
+      </p>
+
+      <!-- Controls -->
+      <div style="background:white; padding:1.5rem; border-radius:12px; border:1px solid var(--border-light); margin-bottom:2rem;">
+        <div class="form-group">
+          <label class="form-label">Partner Facility / School Location</label>
+          <select id="locationSelect" class="form-select">
+            <option value="Milimani Primary & Kindergarten">Milimani Primary & Kindergarten (Milimani)</option>
+            <option value="Kisumu Day High School & Junior">Kisumu Day High School & Junior (CBD)</option>
+            <option value="Victoria Primary School">Victoria Primary School (Tom Mboya)</option>
+            <option value="Kondele Community Junior Academy">Kondele Community Junior Academy (Kondele)</option>
+            <option value="Aga Khan Hospital Outpatient Bay">Aga Khan Hospital Outpatient Bay</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Special Campaign Offer</label>
+          <input type="text" id="campaignOfferInput" class="form-input" value="✨ 100% FREE FIRST CHECKUP FOR PARENTS">
+        </div>
+
+        <div style="display:flex; gap:1rem;">
+          <button class="btn btn-primary btn-block" onclick="generatePoster()">Generate & Refresh QR</button>
+          <button class="btn btn-outline" onclick="window.print()">🖨️ Print Poster</button>
+        </div>
+      </div>
+
+      <!-- Printable Poster Preview Canvas -->
+      <div class="poster-preview" id="posterArea">
+        <div class="poster-tag">OFFICIAL PEDIATRIC HEALTHCARE PARTNER</div>
+        <h1 style="font-family:var(--font-display); font-size:1.6rem; color:#064E3B; line-height:1.2; margin-bottom:0.5rem;">
+          TAIFA CARE
+        </h1>
+        <div id="posterFacilityName" style="font-weight:700; font-size:1.1rem; color:#0D9488; margin-bottom:0.75rem;">
+          Milimani Primary & Kindergarten
+        </div>
+
+        <div style="background:#ECFDF5; border:1px solid #A7F3D0; padding:0.65rem 1rem; border-radius:8px; font-weight:800; font-size:0.95rem; color:#065F46; margin-bottom:1rem;" id="posterOffer">
+          ✨ 100% FREE FIRST CHECKUP FOR PARENTS
+        </div>
+
+        <div class="poster-qr-box">
+          <canvas id="qrCanvas" width="180" height="180"></canvas>
+          <div style="font-size:0.75rem; font-weight:700; color:#065F46; margin-top:0.5rem;">
+            SCAN WITH YOUR PHONE CAMERA
+          </div>
+        </div>
+
+        <p style="font-size:0.9rem; color:#475569; line-height:1.4; margin-bottom:1rem;">
+          Skip waiting room queues! Scan to instantly book trusted Kisumu pediatricians with real-time countdown reminders & free door-to-clinic transport.
+        </p>
+
+        <div style="font-size:0.75rem; color:#94A3B8; border-top:1px solid #E2E8F0; padding-top:0.75rem;">
+          Verified Doctors • M-Pesa Integrated • Kenya Health Certified • WhatsApp/SMS: 0700-TAIFA-CARE
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script src="/qr-generator.js"></script>
+</body>
+</html>

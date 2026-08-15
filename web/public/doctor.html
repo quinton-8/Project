@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Doctor & Receptionist Fast Counter — Taifa Care</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="navbar">
+    <div class="container nav-content">
+      <a href="/" class="brand">
+        <div class="brand-icon">✚</div>
+        <div>
+          <span class="brand-name">Taifa Care</span>
+          <span class="brand-tag">Clinic Assistant Counter</span>
+        </div>
+      </a>
+      <nav class="nav-links">
+        <a href="/" class="nav-link">Patient App</a>
+        <a href="/doctor.html" class="nav-link active">Doctor Dashboard</a>
+        <a href="/qr-generator.html" class="nav-link">School Posters (QR)</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container" style="padding-top:2rem; padding-bottom:3rem;">
+    <!-- Doctor Selector -->
+    <div style="max-width:480px; margin:0 auto 1.5rem auto;">
+      <label class="form-label" style="font-size:0.95rem; font-weight:700;">Select Clinic / Pediatrician</label>
+      <select id="doctorSelect" class="form-select" style="font-size:1rem; padding:0.75rem;">
+        <option value="doc-1">Dr. Sarah Ochieng — Aga Khan Hospital Kisumu</option>
+        <option value="doc-2">Dr. David Kamau — Independent Clinic (Milimani)</option>
+        <option value="doc-3">Dr. Amina Hassan — Independent Clinic (Nyalenda)</option>
+      </select>
+    </div>
+
+    <!-- Real-time Waiting Room Counter -->
+    <div class="counter-box">
+      <span class="congestion-badge congestion-low" id="counterCongestionBadge">LOW CONGESTION</span>
+      <h2 style="font-size:1.1rem; color:var(--text-muted); margin-top:0.75rem;">Patients in Waiting Room</h2>
+      <div class="counter-num" id="queueDisplay">0</div>
+
+      <div class="counter-controls">
+        <button class="btn-counter btn-decrement" id="btnDecrement" title="Patient entered consultation room">-</button>
+        <button class="btn-counter btn-increment" id="btnIncrement" title="New physical arrival">+</button>
+      </div>
+
+      <div style="display:flex; justify-content:space-around; background:var(--bg-muted); padding:0.85rem; border-radius:10px;">
+        <div>
+          <div style="font-size:0.75rem; color:var(--text-muted); font-weight:600;">EST. WAIT TIME</div>
+          <div style="font-family:var(--font-mono); font-weight:700; font-size:1.1rem;" id="counterEstWait">0 mins</div>
+        </div>
+        <div>
+          <div style="font-size:0.75rem; color:var(--text-muted); font-weight:600;">AVG CONSULT</div>
+          <div style="font-family:var(--font-mono); font-weight:700; font-size:1.1rem;" id="counterAvgConsult">15 mins</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Quick Walk-in Registration Section -->
+    <div style="max-width:540px; margin:2rem auto; background:white; padding:1.5rem; border-radius:12px; border:1px solid var(--border-light); box-shadow:var(--shadow-sm);">
+      <h3 style="font-family:var(--font-display); font-size:1.15rem; margin-bottom:1rem; color:var(--teal-950);">
+        ⚡ Quick Walk-In Registration
+      </h3>
+      <form id="walkInForm">
+        <div class="form-group">
+          <label class="form-label">Patient / Child Name</label>
+          <input type="text" id="walkInName" class="form-input" required placeholder="e.g. Baby Liam">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Triage Notes / Chief Complaint</label>
+          <input type="text" id="walkInNotes" class="form-input" placeholder="e.g. Cough, 2-day fever, vaccination">
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">Register Walk-In & Place in Queue</button>
+      </form>
+    </div>
+  </main>
+
+  <div class="toast-container" id="toastContainer"></div>
+  <script src="/doctor.js"></script>
+</body>
+</html>

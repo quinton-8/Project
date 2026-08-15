@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Taifa Care — Trusted Pediatric Healthcare & Transport in Kisumu</title>
+  <meta name="description" content="Connect instantly with verified pediatricians and child surgeons in Kisumu. Real-time waiting queues, departure reminders, free initial checkups, and M-Pesa checkout.">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <!-- Header -->
+  <header class="navbar">
+    <div class="container nav-content">
+      <a href="/" class="brand">
+        <div class="brand-icon">✚</div>
+        <div>
+          <span class="brand-name">Taifa Care</span>
+          <span class="brand-tag">Kisumu Pilot</span>
+        </div>
+      </a>
+      <nav class="nav-links">
+        <a href="/" class="nav-link active">Find Pediatrician</a>
+        <a href="/doctor.html" class="nav-link">Doctor Dashboard</a>
+        <a href="/qr-generator.html" class="nav-link">School Posters (QR)</a>
+        <button id="authBtn" class="btn btn-outline btn-sm">Login with Phone</button>
+      </nav>
+    </div>
+  </header>
+
+  <!-- Hero Section -->
+  <section class="hero">
+    <div class="container">
+      <div class="hero-badge">
+        <span class="hero-badge-dot"></span>
+        <span>LIVE IN KISUMU — 3 PARTNER CLINICS ACTIVE</span>
+      </div>
+      <h1 class="hero-title">
+        Never wait in emergency lines again.<br>
+        <span>Instant Pediatric Care & Transport.</span>
+      </h1>
+      <p class="hero-sub">
+        Book vetted pediatricians in Milimani, Kondele, and CBD with live waiting room countdowns, guaranteed zero-wait arrival times, and seamless M-Pesa payment.
+      </p>
+
+      <!-- AI Triage Assistant Card -->
+      <div class="ai-triage-card">
+        <div class="ai-triage-info">
+          <h3>⚡ AI Pediatric Assistant</h3>
+          <p>Describe your child's symptoms or location for instant smart matching.</p>
+        </div>
+        <div class="ai-input-wrap">
+          <input type="text" id="aiQueryInput" class="ai-input" placeholder="e.g. Baby fever near Milimani with shortest wait...">
+          <button id="aiAskBtn" class="btn btn-primary">Ask AI</button>
+        </div>
+      </div>
+      <div id="aiResultBox" style="display:none; background:white; padding:1.25rem; border-radius:12px; border:1px solid #0D9488; margin-bottom:1.5rem; color:#0F172A; line-height:1.6;"></div>
+    </div>
+  </section>
+
+  <!-- Main Doctors Catalog -->
+  <main class="container" style="flex:1;">
+    <!-- Filter Chips -->
+    <div class="filter-bar">
+      <div class="chips">
+        <button class="chip active" data-filter="all">All Clinics in Kisumu</button>
+        <button class="chip" data-filter="Milimani">Milimani</button>
+        <button class="chip" data-filter="Kondele">Kondele</button>
+        <button class="chip" data-filter="Nyalenda">Nyalenda</button>
+        <button class="chip" data-filter="Aga Khan">Aga Khan Hospital</button>
+      </div>
+      <div style="font-size:0.85rem; color:var(--text-muted); font-weight:600;">
+        <span id="docCount">3</span> verified pediatricians on duty
+      </div>
+    </div>
+
+    <!-- Doctors Dynamic Grid -->
+    <div class="doctors-grid" id="doctorsGrid">
+      <!-- Injected via app.js -->
+    </div>
+  </main>
+
+  <!-- Booking & Payment Modal -->
+  <div class="modal-overlay" id="bookingModal">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 class="modal-title">Book Pediatric Consultation</h3>
+        <button class="modal-close" onclick="closeBookingModal()">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="selectedDocBanner" style="background:var(--bg-muted); padding:0.85rem; border-radius:8px; margin-bottom:1rem;">
+          <!-- Injected via app.js -->
+        </div>
+
+        <form id="bookingForm">
+          <input type="hidden" id="bookDoctorId">
+
+          <div class="form-group">
+            <label class="form-label">Parent / Guardian Name</label>
+            <input type="text" id="bookParentName" class="form-input" required placeholder="e.g. Mama Baraka">
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">M-Pesa Phone Number</label>
+            <input type="tel" id="bookPhone" class="form-input" required placeholder="07XXXXXXXX or 01XXXXXXXX">
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Child Name & Age</label>
+            <input type="text" id="bookChildName" class="form-input" placeholder="e.g. Baraka (2 yrs)">
+          </div>
+
+          <div class="form-check" style="background:#ECFDF5; padding:0.75rem; border-radius:8px; border:1px solid #D1FAE5;">
+            <input type="checkbox" id="bookInitialCheckup" checked onchange="updatePriceCalculation()">
+            <label for="bookInitialCheckup" style="font-size:0.85rem; font-weight:700; color:#065F46;">
+              ✨ First Agreement Checkup (100% Free Consultation)
+            </label>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Health Card / Insurance (Optional)</label>
+            <select id="bookInsuranceProvider" class="form-select" onchange="updatePriceCalculation()">
+              <option value="Cash">Cash / M-Pesa</option>
+              <option value="SHA">Social Health Authority (SHA)</option>
+              <option value="NHIF">NHIF Card</option>
+              <option value="Jubilee">Jubilee Insurance</option>
+              <option value="AAR">AAR Insurance</option>
+            </select>
+          </div>
+
+          <div class="form-check">
+            <input type="checkbox" id="bookNeedsTransport" checked onchange="toggleTransportFields()">
+            <label for="bookNeedsTransport" style="font-size:0.9rem; font-weight:600;">
+              🚕 Request Partner Cab / Transport Pickup (+KES 250)
+            </label>
+          </div>
+
+          <div class="form-group" id="pickupPointGroup">
+            <label class="form-label">Select Nearest Pickup Landmark</label>
+            <select id="bookPickupPoint" class="form-select">
+              <option value="Kondele Flyover Gate">Kondele Flyover Gate</option>
+              <option value="Milimani Primary School Gate">Milimani Primary School Gate</option>
+              <option value="Mega Plaza Oginga Odinga St">Mega Plaza, Oginga Odinga St</option>
+              <option value="Nyalenda Post Office Landmark">Nyalenda Post Office Landmark</option>
+              <option value="Kisumu Day High School Gate">Kisumu Day High School Gate</option>
+            </select>
+          </div>
+
+          <!-- Price Summary & M-Pesa Breakdown -->
+          <div style="background:var(--teal-50); border:1px solid rgba(13,148,136,0.3); border-radius:8px; padding:1rem; margin-bottom:1.25rem;">
+            <div style="display:flex; justify-content:space-between; margin-bottom:0.35rem; font-size:0.85rem;">
+              <span>Consultation Fee:</span>
+              <span id="summaryConsultFee">KES 1,500</span>
+            </div>
+            <div style="display:flex; justify-content:space-between; margin-bottom:0.35rem; font-size:0.85rem; color:#059669; font-weight:700;">
+              <span>Checkup Discount:</span>
+              <span id="summaryDiscount">- KES 1,500</span>
+            </div>
+            <div style="display:flex; justify-content:space-between; margin-bottom:0.5rem; font-size:0.85rem;">
+              <span>Transport Fare:</span>
+              <span id="summaryTransport">KES 250</span>
+            </div>
+            <div style="display:flex; justify-content:space-between; border-top:1px dashed #CBD5E1; padding-top:0.5rem; font-weight:800; font-size:1.1rem; color:var(--teal-950);">
+              <span>Total Payable via M-Pesa:</span>
+              <span id="summaryTotal" style="font-family:var(--font-mono); color:var(--mpesa-green);">KES 250</span>
+            </div>
+          </div>
+
+          <button type="submit" class="btn btn-mpesa btn-block" id="btnPayMpesa">
+            <span>Pay & Book with M-Pesa STK Push</span>
+          </button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- OTP Authentication Modal -->
+  <div class="modal-overlay" id="authModal">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 class="modal-title">Passwordless Mobile Login</h3>
+        <button class="modal-close" onclick="closeAuthModal()">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="otpStep1">
+          <p style="font-size:0.9rem; color:var(--text-muted); margin-bottom:1rem;">
+            Enter your mobile number to receive a 6-digit verification code via SMS.
+          </p>
+          <div class="form-group">
+            <label class="form-label">Phone Number</label>
+            <input type="tel" id="authPhoneInput" class="form-input" placeholder="07XXXXXXXX or 01XXXXXXXX">
+          </div>
+          <button type="button" class="btn btn-primary btn-block" id="btnSendOtp">Send OTP Code</button>
+        </div>
+
+        <div id="otpStep2" style="display:none;">
+          <p style="font-size:0.9rem; color:var(--text-muted); margin-bottom:1rem;">
+            Enter the 6-digit code sent to <strong id="otpTargetPhone"></strong>
+          </p>
+          <div class="form-group">
+            <label class="form-label">6-Digit Code</label>
+            <input type="text" id="authCodeInput" class="form-input" maxlength="6" style="letter-spacing:0.25em; font-family:var(--font-mono); font-size:1.25rem; text-align:center;">
+          </div>
+          <button type="button" class="btn btn-primary btn-block" id="btnVerifyOtp">Verify & Login</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

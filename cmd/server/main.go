@@ -83,10 +83,26 @@ func main() {
 	mux := http.NewServeMux()
 
 	// Core / Discovery Routes (Public)
-	mux.HandleFunc("GET /", appHandlers.HealthCheck)
+	mux.HandleFunc("GET /health", appHandlers.HealthCheck)
 	mux.HandleFunc("GET /doctors", appHandlers.GetDoctors)
 	mux.HandleFunc("GET /hospitals/nearest", appHandlers.GetNearestHospitals)
 	mux.HandleFunc("GET /doctors/smart-match", appHandlers.SmartMatchDoctors)
+
+	// Static Web Application Frontend (Sprint 7)
+	fs := http.FileServer(http.Dir("web/public"))
+	mux.Handle("GET /app.css", fs)
+	mux.Handle("GET /app.js", fs)
+	mux.Handle("GET /doctor.html", fs)
+	mux.Handle("GET /doctor.js", fs)
+	mux.Handle("GET /qr-generator.html", fs)
+	mux.Handle("GET /qr-generator.js", fs)
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			http.ServeFile(w, r, "web/public/index.html")
+			return
+		}
+		fs.ServeHTTP(w, r)
+	})
 
 	// Passwordless Phone OTP Authentication & RBAC (Sprint 6)
 	mux.HandleFunc("POST /auth/request-otp", rateLimiter.LimitHandler(appHandlers.RequestOTP))
