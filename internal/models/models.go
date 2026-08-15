@@ -4,40 +4,40 @@ import "time"
 
 // Doctor represents pediatricians and contractual surgeons.
 type Doctor struct {
-	ID            string
-	Name          string
-	Specialty     string // e.g., "Pediatrician"
-	Hospital      string // Independent or associated hospital
-	IsContractual bool
-	City          string // e.g., "Kisumu"
-	IsEnrolled    bool
-	AvailableTime []time.Time
-	Lat            float64   `json:"lat"`
-	Lng            float64   `json:"lng"`
-	CurrentQueue   int       `json:"current_queue"`      // Number of patients currently waiting
-	AvgConsultTime int       `json:"avg_consult_time"`   // Average minutes spent per patient
-	Rating         float64     `json:"rating"` // New field for top-rated categories
+	ID             string      `json:"id"`
+	Name           string      `json:"name"`
+	Specialty      string      `json:"specialty"` // e.g., "Pediatrician"
+	Hospital       string      `json:"hospital"`  // Independent or associated hospital
+	IsContractual  bool        `json:"is_contractual"`
+	City           string      `json:"city"` // e.g., "Kisumu"
+	IsEnrolled     bool        `json:"is_enrolled"`
+	AvailableTime  []time.Time `json:"available_time"`
+	Lat            float64     `json:"lat"`
+	Lng            float64     `json:"lng"`
+	CurrentQueue   int         `json:"current_queue"`    // Number of patients currently waiting
+	AvgConsultTime int         `json:"avg_consult_time"` // Average minutes spent per patient
+	Rating         float64     `json:"rating"`           // Rating (e.g. 4.8)
 }
 
 // Client represents the parent/patient using the app.
 type Client struct {
-	ID           string
-	Name         string
-	LocationLat  float64
-	LocationLong float64
-	Registered   bool
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	LocationLat  float64 `json:"location_lat"`
+	LocationLong float64 `json:"location_long"`
+	Registered   bool    `json:"registered"`
 }
 
 // Appointment handles the booking, transport, and scheduling logic.
 type Appointment struct {
-	ID             string
-	DoctorID       string
-	ClientID       string
-	ScheduledTime  time.Time
-	NeedsTransport bool
-	PickupPoint    string
-	TransportCost  float64
-	Status         string // "pending", "confirmed", "cancelled"
+	ID             string    `json:"id"`
+	DoctorID       string    `json:"doctor_id"`
+	ClientID       string    `json:"client_id"`
+	ScheduledTime  time.Time `json:"scheduled_time"`
+	NeedsTransport bool      `json:"needs_transport"`
+	PickupPoint    string    `json:"pickup_point,omitempty"`
+	TransportCost  float64   `json:"transport_cost,omitempty"`
+	Status         string    `json:"status"` // "pending_confirmation", "confirmed", "cancelled"
 	DepartureTime  time.Time `json:"departure_time,omitempty"`
 	ReminderTime   time.Time `json:"reminder_time,omitempty"`
 	ReminderSent   bool      `json:"reminder_sent"`
@@ -50,4 +50,3 @@ type Hospital struct {
 	Lat  float64 `json:"lat"`
 	Lng  float64 `json:"lng"`
 }
-
