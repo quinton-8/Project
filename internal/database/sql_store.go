@@ -131,6 +131,16 @@ func (s *SQLStore) migrate() error {
 		updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 		FOREIGN KEY (doctor_id) REFERENCES doctors(id)
 	);
+
+	CREATE TABLE IF NOT EXISTS waitlist (
+		id TEXT PRIMARY KEY,
+		doctor_id TEXT NOT NULL,
+		client_id TEXT NOT NULL,
+		preferred_date TIMESTAMP NOT NULL,
+		status TEXT NOT NULL DEFAULT 'waiting',
+		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+		FOREIGN KEY (doctor_id) REFERENCES doctors(id)
+	);
 	`
 	_, err := s.db.Exec(schema)
 	return err
@@ -416,6 +426,39 @@ func (s *SQLStore) UpdateDoctorQueue(id string, queue int) error {
 		return errors.New("doctor not found")
 	}
 	return nil
+}
+
+// AdjustDoctorQueue modifies queue by a delta value atomically
+func (s *SQLStore) AdjustDoctorQueue(doctorID string, delta int) (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var currentQueue int
+	err = tx.QueryRow("SELECT current_queue FROM doctors WHERE id = ?", doctorID).Scan(&currentQueue)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, errors.New("doctor not found")
+	}
+	if err != nil {
+		return 0, err
+	}
+
+	newQueue := currentQueue + delta
+	if newQueue < 0 {
+		newQueue = 0
+	}
+
+	_, err = tx.Exec("UPDATE doctors SET current_queue = ? WHERE id = ?", newQueue, doctorID)
+	if err != nil {
+		return 0, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return newQueue, nil
 }
 
 // SetDoctorAvailability replaces a doctor's active availability slots
@@ -714,6 +757,77 @@ func (s *SQLStore) UpdateClient(client models.Client) error {
 		return errors.New("client not found")
 	}
 	return nil
+}
+
+// CreateWaitlistEntry inserts a client into doctor waitlist
+func (s *SQLStore) CreateWaitlistEntry(entry models.WaitlistEntry) error {
+	query := `
+	INSERT INTO waitlist (id, doctor_id, client_id, preferred_date, status)
+	VALUES (?, ?, ?, ?, ?)
+	`
+	_, err := s.db.Exec(query, entry.ID, entry.DoctorID, entry.ClientID, entry.PreferredDate, entry.Status)
+	return err
+}
+
+// GetNextWaitlistEntry fetches the earliest waiting patient for a doctor
+func (s *SQLStore) GetNextWaitlistEntry(doctorID string) (models.WaitlistEntry, error) {
+	query := `
+	SELECT id, doctor_id, client_id, preferred_date, status, created_at
+	FROM waitlist
+	WHERE doctor_id = ? AND status = 'waiting'
+	ORDER BY created_at ASC
+	LIMIT 1
+	`
+	var entry models.WaitlistEntry
+	err := s.db.QueryRow(query, doctorID).Scan(
+		&entry.ID, &entry.DoctorID, &entry.ClientID, &entry.PreferredDate, &entry.Status, &entry.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return models.WaitlistEntry{}, errors.New("no waitlist entry found")
+	}
+	return entry, err
+}
+
+// UpdateWaitlistEntry updates waitlist entry status
+func (s *SQLStore) UpdateWaitlistEntry(entry models.WaitlistEntry) error {
+	query := "UPDATE waitlist SET status = ? WHERE id = ?"
+	result, err := s.db.Exec(query, entry.Status, entry.ID)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return errors.New("waitlist entry not found")
+	}
+	return nil
+}
+
+// GetWaitlistByDoctor retrieves all active waitlist entries for a doctor
+func (s *SQLStore) GetWaitlistByDoctor(doctorID string) ([]models.WaitlistEntry, error) {
+	query := `
+	SELECT id, doctor_id, client_id, preferred_date, status, created_at
+	FROM waitlist
+	WHERE doctor_id = ?
+	ORDER BY created_at ASC
+	`
+	rows, err := s.db.Query(query, doctorID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var entries []models.WaitlistEntry
+	for rows.Next() {
+		var e models.WaitlistEntry
+		if err := rows.Scan(&e.ID, &e.DoctorID, &e.ClientID, &e.PreferredDate, &e.Status, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		entries = append(entries, e)
+	}
+	return entries, rows.Err()
 }
 
 // Close closes the underlying database connection

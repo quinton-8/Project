@@ -2,6 +2,7 @@ package database
 
 import (
 	"errors"
+	"sort"
 	"sync"
 	"time"
 
@@ -16,6 +17,7 @@ type DataStore struct {
 	Appointments map[string]models.Appointment
 	Hospitals    map[string]models.Hospital
 	Pharmacies   map[string]models.Pharmacy
+	Waitlist     map[string]models.WaitlistEntry
 }
 
 // NewDataStore initializes the store with seed data
@@ -26,6 +28,7 @@ func NewDataStore() *DataStore {
 		Appointments: make(map[string]models.Appointment),
 		Hospitals:    make(map[string]models.Hospital),
 		Pharmacies:   make(map[string]models.Pharmacy),
+		Waitlist:     make(map[string]models.WaitlistEntry),
 	}
 
 	// Seed Data: Hospitals in Kisumu
@@ -187,7 +190,6 @@ func (ds *DataStore) UpdateDoctor(doc models.Doctor) error {
 	if !exists {
 		return errors.New("doctor not found")
 	}
-	// Retain available times if not explicitly passed
 	if len(doc.AvailableTime) == 0 {
 		doc.AvailableTime = existing.AvailableTime
 	}
@@ -207,6 +209,24 @@ func (ds *DataStore) UpdateDoctorQueue(id string, queue int) error {
 	doc.CurrentQueue = queue
 	ds.Doctors[id] = doc
 	return nil
+}
+
+// AdjustDoctorQueue modifies queue count by delta atomically
+func (ds *DataStore) AdjustDoctorQueue(doctorID string, delta int) (int, error) {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+
+	doc, exists := ds.Doctors[doctorID]
+	if !exists {
+		return 0, errors.New("doctor not found")
+	}
+	newQueue := doc.CurrentQueue + delta
+	if newQueue < 0 {
+		newQueue = 0
+	}
+	doc.CurrentQueue = newQueue
+	ds.Doctors[doctorID] = doc
+	return newQueue, nil
 }
 
 // SetDoctorAvailability updates a doctor's available slots
@@ -365,6 +385,68 @@ func (ds *DataStore) UpdateClient(client models.Client) error {
 	}
 	ds.Clients[client.ID] = client
 	return nil
+}
+
+// CreateWaitlistEntry inserts an entry in waitlist
+func (ds *DataStore) CreateWaitlistEntry(entry models.WaitlistEntry) error {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+
+	if _, exists := ds.Waitlist[entry.ID]; exists {
+		return errors.New("waitlist entry already exists")
+	}
+	ds.Waitlist[entry.ID] = entry
+	return nil
+}
+
+// GetNextWaitlistEntry finds earliest waiting patient for doctor
+func (ds *DataStore) GetNextWaitlistEntry(doctorID string) (models.WaitlistEntry, error) {
+	ds.mu.RLock()
+	defer ds.mu.RUnlock()
+
+	var matching []models.WaitlistEntry
+	for _, entry := range ds.Waitlist {
+		if entry.DoctorID == doctorID && entry.Status == "waiting" {
+			matching = append(matching, entry)
+		}
+	}
+	if len(matching) == 0 {
+		return models.WaitlistEntry{}, errors.New("no waitlist entry found")
+	}
+
+	sort.Slice(matching, func(i, j int) bool {
+		return matching[i].CreatedAt.Before(matching[j].CreatedAt)
+	})
+	return matching[0], nil
+}
+
+// UpdateWaitlistEntry updates status of waitlist entry
+func (ds *DataStore) UpdateWaitlistEntry(entry models.WaitlistEntry) error {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+
+	if _, exists := ds.Waitlist[entry.ID]; !exists {
+		return errors.New("waitlist entry not found")
+	}
+	ds.Waitlist[entry.ID] = entry
+	return nil
+}
+
+// GetWaitlistByDoctor retrieves all waitlist items for a doctor
+func (ds *DataStore) GetWaitlistByDoctor(doctorID string) ([]models.WaitlistEntry, error) {
+	ds.mu.RLock()
+	defer ds.mu.RUnlock()
+
+	var list []models.WaitlistEntry
+	for _, entry := range ds.Waitlist {
+		if entry.DoctorID == doctorID {
+			list = append(list, entry)
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].CreatedAt.Before(list[j].CreatedAt)
+	})
+	return list, nil
 }
 
 // Close is a no-op for in-memory store

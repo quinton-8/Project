@@ -68,3 +68,25 @@ type Pharmacy struct {
 	Lng         float64 `json:"lng"`
 	IsOpen24hrs bool    `json:"is_open_24hrs"`
 }
+
+// WaitlistEntry represents patients waiting for an earlier or cancelled consultation slot
+type WaitlistEntry struct {
+	ID            string    `json:"id"`
+	DoctorID      string    `json:"doctor_id"`
+	ClientID      string    `json:"client_id"`
+	PreferredDate time.Time `json:"preferred_date"`
+	Status        string    `json:"status"` // "waiting", "allocated", "cancelled"
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// WalkInRegistration represents a physical walk-in patient arrival at clinic
+type WalkInRegistration struct {
+	ID               string    `json:"id"`
+	DoctorID         string    `json:"doctor_id"`
+	PatientName      string    `json:"patient_name"`
+	Notes            string    `json:"notes,omitempty"`
+	QueuePosition    int       `json:"queue_position"`
+	EstConsultTime   time.Time `json:"est_consult_time"`
+	EstWaitTimeMins  int       `json:"est_wait_time_mins"`
+	RegisteredAt     time.Time `json:"registered_at"`
+}

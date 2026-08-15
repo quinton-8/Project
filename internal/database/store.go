@@ -15,6 +15,7 @@ type Store interface {
 	CreateDoctor(doc models.Doctor) error
 	UpdateDoctor(doc models.Doctor) error
 	UpdateDoctorQueue(id string, queue int) error
+	AdjustDoctorQueue(doctorID string, delta int) (int, error)
 	SetDoctorAvailability(doctorID string, times []time.Time) error
 
 	// Hospitals
@@ -36,6 +37,12 @@ type Store interface {
 	GetClient(id string) (models.Client, error)
 	CreateClient(client models.Client) error
 	UpdateClient(client models.Client) error
+
+	// Waitlist (Sprint 3)
+	CreateWaitlistEntry(entry models.WaitlistEntry) error
+	GetNextWaitlistEntry(doctorID string) (models.WaitlistEntry, error)
+	UpdateWaitlistEntry(entry models.WaitlistEntry) error
+	GetWaitlistByDoctor(doctorID string) ([]models.WaitlistEntry, error)
 
 	// Lifecycle
 	Close() error

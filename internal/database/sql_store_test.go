@@ -186,20 +186,84 @@ func TestSQLStoreAppointmentLifecycle(t *testing.T) {
 	}
 }
 
-func TestSQLStoreQueueUpdate(t *testing.T) {
+func TestSQLStoreQueueAndAdjustment(t *testing.T) {
 	store := setupTestSQLStore(t)
 	defer store.Close()
 
+	// 1. Set direct queue
 	if err := store.UpdateDoctorQueue("doc-2", 5); err != nil {
 		t.Fatalf("failed to update queue: %v", err)
 	}
 
-	doc, err := store.GetDoctor("doc-2")
-	if err != nil {
-		t.Fatalf("failed to get doc: %v", err)
-	}
+	doc, _ := store.GetDoctor("doc-2")
 	if doc.CurrentQueue != 5 {
 		t.Errorf("expected queue 5, got %d", doc.CurrentQueue)
+	}
+
+	// 2. Increment delta +2
+	newQ, err := store.AdjustDoctorQueue("doc-2", 2)
+	if err != nil || newQ != 7 {
+		t.Errorf("expected new queue 7, got %d (err: %v)", newQ, err)
+	}
+
+	// 3. Decrement delta -10 (must bound at 0)
+	boundedQ, err := store.AdjustDoctorQueue("doc-2", -10)
+	if err != nil || boundedQ != 0 {
+		t.Errorf("expected bounded queue 0, got %d (err: %v)", boundedQ, err)
+	}
+}
+
+func TestSQLStoreWaitlistLifecycle(t *testing.T) {
+	store := setupTestSQLStore(t)
+	defer store.Close()
+
+	entry1 := models.WaitlistEntry{
+		ID:            "wait-1",
+		DoctorID:      "doc-1",
+		ClientID:      "client-w1",
+		PreferredDate: time.Now().Add(24 * time.Hour),
+		Status:        "waiting",
+	}
+	entry2 := models.WaitlistEntry{
+		ID:            "wait-2",
+		DoctorID:      "doc-1",
+		ClientID:      "client-w2",
+		PreferredDate: time.Now().Add(48 * time.Hour),
+		Status:        "waiting",
+	}
+
+	if err := store.CreateWaitlistEntry(entry1); err != nil {
+		t.Fatalf("failed to create waitlist entry 1: %v", err)
+	}
+	if err := store.CreateWaitlistEntry(entry2); err != nil {
+		t.Fatalf("failed to create waitlist entry 2: %v", err)
+	}
+
+	// Get next waitlist entry
+	next, err := store.GetNextWaitlistEntry("doc-1")
+	if err != nil {
+		t.Fatalf("failed to get next waitlist entry: %v", err)
+	}
+	if next.ID != "wait-1" {
+		t.Errorf("expected earliest entry wait-1, got %s", next.ID)
+	}
+
+	// Update entry status to allocated
+	next.Status = "allocated"
+	if err := store.UpdateWaitlistEntry(next); err != nil {
+		t.Fatalf("failed to update waitlist entry: %v", err)
+	}
+
+	// Next should now be wait-2
+	nextSecond, err := store.GetNextWaitlistEntry("doc-1")
+	if err != nil || nextSecond.ID != "wait-2" {
+		t.Errorf("expected wait-2 after allocation, got %+v (err: %v)", nextSecond, err)
+	}
+
+	// Verify all entries for doctor
+	allWait, err := store.GetWaitlistByDoctor("doc-1")
+	if err != nil || len(allWait) != 2 {
+		t.Errorf("expected 2 waitlist entries, got %d", len(allWait))
 	}
 }
 
