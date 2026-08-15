@@ -9,6 +9,7 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/generative-ai-go/genai"
@@ -149,6 +150,277 @@ func (h *AppHandler) UpdateDoctorProfile(w http.ResponseWriter, r *http.Request)
 		"message": "Doctor profile updated successfully",
 		"doctor":  doc,
 	})
+}
+
+// AdjustDoctorQueue updates queue count via delta or absolute number
+func (h *AppHandler) AdjustDoctorQueue(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DoctorID string `json:"doctor_id"`
+		Delta    *int   `json:"delta,omitempty"`
+		Queue    *int   `json:"queue,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	if req.DoctorID == "" {
+		http.Error(w, "doctor_id is required", http.StatusBadRequest)
+		return
+	}
+
+	var newQueue int
+	var err error
+	if req.Delta != nil {
+		newQueue, err = h.Store.AdjustDoctorQueue(req.DoctorID, *req.Delta)
+	} else if req.Queue != nil {
+		if *req.Queue < 0 {
+			http.Error(w, "Queue count cannot be negative", http.StatusBadRequest)
+			return
+		}
+		newQueue = *req.Queue
+		err = h.Store.UpdateDoctorQueue(req.DoctorID, newQueue)
+	} else {
+		http.Error(w, "Either delta or queue value must be provided", http.StatusBadRequest)
+		return
+	}
+
+	if err != nil {
+		http.Error(w, "Failed to update queue: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	doc, _ := h.Store.GetDoctor(req.DoctorID)
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"message":             "Doctor queue updated successfully",
+		"doctor_id":           req.DoctorID,
+		"current_queue":       newQueue,
+		"est_wait_time_mins":  newQueue * doc.AvgConsultTime,
+	})
+}
+
+// RegisterWalkInPatient registers a walk-in patient at clinic and calculates wait time
+func (h *AppHandler) RegisterWalkInPatient(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DoctorID    string `json:"doctor_id"`
+		PatientName string `json:"patient_name"`
+		Notes       string `json:"notes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	if req.DoctorID == "" || req.PatientName == "" {
+		http.Error(w, "doctor_id and patient_name are required", http.StatusBadRequest)
+		return
+	}
+
+	doc, err := h.Store.GetDoctor(req.DoctorID)
+	if err != nil {
+		http.Error(w, "Doctor not found", http.StatusNotFound)
+		return
+	}
+
+	newQueue, err := h.Store.AdjustDoctorQueue(req.DoctorID, 1)
+	if err != nil {
+		http.Error(w, "Failed to register walk-in patient: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	estWaitMins := newQueue * doc.AvgConsultTime
+	estConsultTime := time.Now().Add(time.Duration(estWaitMins) * time.Minute)
+
+	walkIn := models.WalkInRegistration{
+		ID:              fmt.Sprintf("walkin-%d", time.Now().UnixNano()),
+		DoctorID:        req.DoctorID,
+		PatientName:     req.PatientName,
+		Notes:           req.Notes,
+		QueuePosition:   newQueue,
+		EstConsultTime:  estConsultTime,
+		EstWaitTimeMins: estWaitMins,
+		RegisteredAt:    time.Now(),
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"message": "Walk-in patient registered successfully",
+		"walk_in": walkIn,
+	})
+}
+
+// GetDoctorCongestion returns real-time waiting index and congestion level
+func (h *AppHandler) GetDoctorCongestion(w http.ResponseWriter, r *http.Request) {
+	doctorID := r.URL.Query().Get("doctor_id")
+	if doctorID == "" {
+		http.Error(w, "doctor_id query parameter is required", http.StatusBadRequest)
+		return
+	}
+
+	doc, err := h.Store.GetDoctor(doctorID)
+	if err != nil {
+		http.Error(w, "Doctor not found", http.StatusNotFound)
+		return
+	}
+
+	waitMins := doc.CurrentQueue * doc.AvgConsultTime
+	congestionLevel := "Low"
+	if waitMins > 60 {
+		congestionLevel = "High"
+	} else if waitMins >= 30 {
+		congestionLevel = "Moderate"
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"doctor_id":            doc.ID,
+		"doctor_name":          doc.Name,
+		"specialty":            doc.Specialty,
+		"hospital":             doc.Hospital,
+		"current_queue":        doc.CurrentQueue,
+		"avg_consult_time":     doc.AvgConsultTime,
+		"estimated_wait_mins":  waitMins,
+		"congestion_level":     congestionLevel,
+		"available_slots_count": len(doc.AvailableTime),
+	})
+}
+
+// GetHospitalCongestion returns aggregated congestion scores for all clinics/doctors in a hospital
+func (h *AppHandler) GetHospitalCongestion(w http.ResponseWriter, r *http.Request) {
+	hospID := r.URL.Query().Get("hospital_id")
+	hospName := r.URL.Query().Get("hospital_name")
+
+	if hospID != "" {
+		hosp, err := h.Store.GetHospital(hospID)
+		if err == nil {
+			hospName = hosp.Name
+		}
+	}
+
+	if hospName == "" && hospID == "" {
+		http.Error(w, "Either hospital_id or hospital_name query parameter is required", http.StatusBadRequest)
+		return
+	}
+
+	doctors, err := h.Store.GetAllDoctors()
+	if err != nil {
+		http.Error(w, "Failed to retrieve doctors: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	type DoctorSummary struct {
+		ID           string `json:"id"`
+		Name         string `json:"name"`
+		Specialty    string `json:"specialty"`
+		CurrentQueue int    `json:"current_queue"`
+		WaitMins     int    `json:"wait_mins"`
+	}
+
+	var matchingDoctors []DoctorSummary
+	totalQueue := 0
+	totalWaitMins := 0
+
+	for _, d := range doctors {
+		if strings.EqualFold(d.Hospital, hospName) || (hospName != "" && strings.Contains(strings.ToLower(d.Hospital), strings.ToLower(hospName))) {
+			wait := d.CurrentQueue * d.AvgConsultTime
+			matchingDoctors = append(matchingDoctors, DoctorSummary{
+				ID:           d.ID,
+				Name:         d.Name,
+				Specialty:    d.Specialty,
+				CurrentQueue: d.CurrentQueue,
+				WaitMins:     wait,
+			})
+			totalQueue += d.CurrentQueue
+			totalWaitMins += wait
+		}
+	}
+
+	avgWait := 0
+	if len(matchingDoctors) > 0 {
+		avgWait = totalWaitMins / len(matchingDoctors)
+	}
+
+	overallCongestion := "Low"
+	if avgWait > 60 || totalQueue > 20 {
+		overallCongestion = "High"
+	} else if avgWait >= 30 || totalQueue >= 8 {
+		overallCongestion = "Moderate"
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"hospital_name":            hospName,
+		"active_doctors_count":     len(matchingDoctors),
+		"total_waiting_patients":   totalQueue,
+		"average_wait_mins":        avgWait,
+		"overall_congestion_level": overallCongestion,
+		"doctors":                  matchingDoctors,
+	})
+}
+
+// JoinWaitlist adds a patient to a doctor's waitlist for future cancellations
+func (h *AppHandler) JoinWaitlist(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DoctorID      string `json:"doctor_id"`
+		ClientID      string `json:"client_id"`
+		PreferredDate string `json:"preferred_date"` // e.g. "2026-04-15T10:00:00Z"
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	if req.DoctorID == "" || req.ClientID == "" {
+		http.Error(w, "doctor_id and client_id are required", http.StatusBadRequest)
+		return
+	}
+
+	prefDate, err := time.Parse(time.RFC3339, req.PreferredDate)
+	if err != nil {
+		prefDate = time.Now()
+	}
+
+	entry := models.WaitlistEntry{
+		ID:            fmt.Sprintf("wait-%d", time.Now().UnixNano()),
+		DoctorID:      req.DoctorID,
+		ClientID:      req.ClientID,
+		PreferredDate: prefDate,
+		Status:        "waiting",
+		CreatedAt:     time.Now(),
+	}
+
+	if err := h.Store.CreateWaitlistEntry(entry); err != nil {
+		http.Error(w, "Failed to join waitlist: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"message":  "Added to waitlist. You will be automatically notified if an earlier slot opens up.",
+		"waitlist": entry,
+	})
+}
+
+// GetDoctorWaitlist returns all active waitlist entries for a doctor
+func (h *AppHandler) GetDoctorWaitlist(w http.ResponseWriter, r *http.Request) {
+	doctorID := r.URL.Query().Get("doctor_id")
+	if doctorID == "" {
+		http.Error(w, "doctor_id query parameter is required", http.StatusBadRequest)
+		return
+	}
+
+	entries, err := h.Store.GetWaitlistByDoctor(doctorID)
+	if err != nil {
+		http.Error(w, "Failed to retrieve waitlist: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(entries)
 }
 
 // RegisterPharmacy adds a new partner pharmacy
@@ -391,7 +663,7 @@ func (h *AppHandler) ConfirmAppointment(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-// CancelAppointment handles cancellations and frees up the queue
+// CancelAppointment handles cancellations and triggers automatic waitlist reallocation cascade
 func (h *AppHandler) CancelAppointment(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		AppointmentID string `json:"appointment_id"`
@@ -413,11 +685,39 @@ func (h *AppHandler) CancelAppointment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{
-		"message": "Appointment cancelled. The spot has been made available to the next incoming user.",
+	// Dynamic Waitlist Reallocation Cascade Engine
+	var reallocatedAppointment *models.Appointment
+	waitlistEntry, err := h.Store.GetNextWaitlistEntry(app.DoctorID)
+	if err == nil && waitlistEntry.ID != "" {
+		// Found waitlisted patient, reallocate freed slot
+		newApp := models.Appointment{
+			ID:             fmt.Sprintf("apt-wait-%d", time.Now().UnixNano()),
+			DoctorID:       app.DoctorID,
+			ClientID:       waitlistEntry.ClientID,
+			ScheduledTime:  app.ScheduledTime,
+			NeedsTransport: false,
+			Status:         "pending_confirmation",
+			ReminderSent:   false,
+		}
+		if err := h.Store.CreateAppointment(newApp); err == nil {
+			waitlistEntry.Status = "allocated"
+			_ = h.Store.UpdateWaitlistEntry(waitlistEntry)
+			reallocatedAppointment = &newApp
+		}
+	}
+
+	response := map[string]interface{}{
 		"status":  app.Status,
-	})
+		"message": "Appointment cancelled. The spot has been made available to the next incoming user.",
+	}
+
+	if reallocatedAppointment != nil {
+		response["message"] = fmt.Sprintf("Appointment cancelled. Slot successfully reallocated to waitlisted client %s.", reallocatedAppointment.ClientID)
+		response["reallocated_appointment"] = reallocatedAppointment
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(response)
 }
 
 // HaversineDistance calculates the great-circle distance between two points in kilometers

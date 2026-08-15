@@ -132,6 +132,188 @@ func TestDoctorOnboardingAndManagement(t *testing.T) {
 	}
 }
 
+func TestDoctorQueueAndWalkIn(t *testing.T) {
+	handler, store := setupTestHandler()
+
+	// 1. Adjust Queue via Delta
+	delta := 3
+	queuePayload := map[string]interface{}{
+		"doctor_id": "doc-2",
+		"delta":     delta,
+	}
+	body, _ := json.Marshal(queuePayload)
+	req := httptest.NewRequest(http.MethodPatch, "/doctors/queue", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	handler.AdjustDoctorQueue(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on adjust queue, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	doc, _ := store.GetDoctor("doc-2")
+	if doc.CurrentQueue != 4 { // seeded with 1, +3 = 4
+		t.Errorf("expected current queue 4, got %d", doc.CurrentQueue)
+	}
+
+	// 2. Register Walk-In Patient
+	walkInPayload := map[string]string{
+		"doctor_id":    "doc-2",
+		"patient_name": "Baby Liam",
+		"notes":        "Vaccination check",
+	}
+	walkInBody, _ := json.Marshal(walkInPayload)
+	walkInReq := httptest.NewRequest(http.MethodPost, "/doctors/walk-in", bytes.NewReader(walkInBody))
+	walkInRec := httptest.NewRecorder()
+	handler.RegisterWalkInPatient(walkInRec, walkInReq)
+
+	if walkInRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created on walk-in registration, got %d: %s", walkInRec.Code, walkInRec.Body.String())
+	}
+
+	var walkInRes struct {
+		Message string                   `json:"message"`
+		WalkIn  models.WalkInRegistration `json:"walk_in"`
+	}
+	if err := json.NewDecoder(walkInRec.Body).Decode(&walkInRes); err != nil {
+		t.Fatalf("failed to decode walk-in response: %v", err)
+	}
+	if walkInRes.WalkIn.QueuePosition != 5 {
+		t.Errorf("expected queue position 5, got %d", walkInRes.WalkIn.QueuePosition)
+	}
+}
+
+func TestDoctorAndHospitalCongestion(t *testing.T) {
+	handler, _ := setupTestHandler()
+
+	// 1. Doctor Congestion
+	req := httptest.NewRequest(http.MethodGet, "/doctors/congestion?doctor_id=doc-1", nil)
+	rec := httptest.NewRecorder()
+	handler.GetDoctorCongestion(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on doctor congestion, got %d", rec.Code)
+	}
+
+	var docCongestion struct {
+		DoctorID          string `json:"doctor_id"`
+		EstimatedWaitMins int    `json:"estimated_wait_mins"`
+		CongestionLevel   string `json:"congestion_level"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&docCongestion); err != nil {
+		t.Fatalf("failed to decode doctor congestion: %v", err)
+	}
+	if docCongestion.EstimatedWaitMins <= 0 || docCongestion.CongestionLevel == "" {
+		t.Errorf("invalid congestion response: %+v", docCongestion)
+	}
+
+	// 2. Hospital Congestion
+	hospReq := httptest.NewRequest(http.MethodGet, "/hospitals/congestion?hospital_name=Aga+Khan+Hospital+Kisumu", nil)
+	hospRec := httptest.NewRecorder()
+	handler.GetHospitalCongestion(hospRec, hospReq)
+
+	if hospRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on hospital congestion, got %d", hospRec.Code)
+	}
+
+	var hospCongestion struct {
+		HospitalName           string `json:"hospital_name"`
+		ActiveDoctorsCount     int    `json:"active_doctors_count"`
+		OverallCongestionLevel string `json:"overall_congestion_level"`
+	}
+	if err := json.NewDecoder(hospRec.Body).Decode(&hospCongestion); err != nil {
+		t.Fatalf("failed to decode hospital congestion: %v", err)
+	}
+	if hospCongestion.ActiveDoctorsCount < 1 || hospCongestion.OverallCongestionLevel == "" {
+		t.Errorf("invalid hospital congestion response: %+v", hospCongestion)
+	}
+}
+
+func TestWaitlistAndCancellationReallocation(t *testing.T) {
+	handler, store := setupTestHandler()
+
+	// 1. Book an appointment for client-A with doctor doc-1
+	appTime := time.Now().Add(2 * time.Hour).Truncate(time.Second)
+	bookApp := models.Appointment{
+		DoctorID:      "doc-1",
+		ClientID:      "client-A",
+		ScheduledTime: appTime,
+		Status:        "confirmed",
+	}
+	body, _ := json.Marshal(bookApp)
+	req := httptest.NewRequest(http.MethodPost, "/appointments/book", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	handler.BookAppointment(rec, req)
+
+	var bookRes struct {
+		Appointment models.Appointment `json:"appointment"`
+	}
+	json.NewDecoder(rec.Body).Decode(&bookRes)
+	origAppID := bookRes.Appointment.ID
+
+	// 2. Client-B joins waitlist for doc-1
+	waitlistPayload := map[string]string{
+		"doctor_id":      "doc-1",
+		"client_id":      "client-B-waitlisted",
+		"preferred_date": appTime.UTC().Format(time.RFC3339),
+	}
+	waitBody, _ := json.Marshal(waitlistPayload)
+	waitReq := httptest.NewRequest(http.MethodPost, "/waitlist/join", bytes.NewReader(waitBody))
+	waitRec := httptest.NewRecorder()
+	handler.JoinWaitlist(waitRec, waitReq)
+
+	if waitRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created on waitlist join, got %d: %s", waitRec.Code, waitRec.Body.String())
+	}
+
+	// 3. Verify waitlist query
+	listReq := httptest.NewRequest(http.MethodGet, "/waitlist?doctor_id=doc-1", nil)
+	listRec := httptest.NewRecorder()
+	handler.GetDoctorWaitlist(listRec, listReq)
+
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on get waitlist, got %d", listRec.Code)
+	}
+
+	var waitlist []models.WaitlistEntry
+	json.NewDecoder(listRec.Body).Decode(&waitlist)
+	if len(waitlist) != 1 || waitlist[0].ClientID != "client-B-waitlisted" {
+		t.Fatalf("unexpected waitlist state: %+v", waitlist)
+	}
+
+	// 4. Client-A cancels appointment -> should automatically reallocate to client-B!
+	cancelPayload := map[string]string{"appointment_id": origAppID}
+	cancelBody, _ := json.Marshal(cancelPayload)
+	cancelReq := httptest.NewRequest(http.MethodPost, "/appointments/cancel", bytes.NewReader(cancelBody))
+	cancelRec := httptest.NewRecorder()
+	handler.CancelAppointment(cancelRec, cancelReq)
+
+	if cancelRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on cancel appointment, got %d: %s", cancelRec.Code, cancelRec.Body.String())
+	}
+
+	var cancelRes struct {
+		Status                 string              `json:"status"`
+		Message                string              `json:"message"`
+		ReallocatedAppointment *models.Appointment `json:"reallocated_appointment"`
+	}
+	if err := json.NewDecoder(cancelRec.Body).Decode(&cancelRes); err != nil {
+		t.Fatalf("failed to decode cancel response: %v", err)
+	}
+
+	if cancelRes.ReallocatedAppointment == nil {
+		t.Fatal("expected spot to be reallocated to waitlisted client")
+	}
+	if cancelRes.ReallocatedAppointment.ClientID != "client-B-waitlisted" {
+		t.Errorf("expected reallocated client to be client-B-waitlisted, got %s", cancelRes.ReallocatedAppointment.ClientID)
+	}
+
+	// 5. Verify waitlist entry is now 'allocated' in store
+	entries, _ := store.GetWaitlistByDoctor("doc-1")
+	if len(entries) > 0 && entries[0].Status != "allocated" {
+		t.Errorf("expected waitlist entry status 'allocated', got '%s'", entries[0].Status)
+	}
+}
+
 func TestPharmacyOnboardingAndLookup(t *testing.T) {
 	handler, _ := setupTestHandler()
 

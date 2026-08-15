@@ -52,6 +52,16 @@ func main() {
 	mux.HandleFunc("POST /clients/register", appHandlers.RegisterClient)
 	mux.HandleFunc("PUT /clients/pickup-point", appHandlers.UpdateClientPickupPoint)
 
+	// Dynamic Queue Management & Congestion Metrics (Sprint 3)
+	mux.HandleFunc("PATCH /doctors/queue", appHandlers.AdjustDoctorQueue)
+	mux.HandleFunc("POST /doctors/walk-in", appHandlers.RegisterWalkInPatient)
+	mux.HandleFunc("GET /doctors/congestion", appHandlers.GetDoctorCongestion)
+	mux.HandleFunc("GET /hospitals/congestion", appHandlers.GetHospitalCongestion)
+
+	// Waitlist Management & Spot Reallocation (Sprint 3)
+	mux.HandleFunc("POST /waitlist/join", appHandlers.JoinWaitlist)
+	mux.HandleFunc("GET /waitlist", appHandlers.GetDoctorWaitlist)
+
 	// Appointment Routes
 	mux.HandleFunc("POST /appointments/book", appHandlers.BookAppointment)
 	mux.HandleFunc("POST /appointments/confirm", appHandlers.ConfirmAppointment)
