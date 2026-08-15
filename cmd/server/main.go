@@ -1,20 +1,25 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/joho/godotenv"
 	"github.com/quinton-8/project/internal/database"
 	"github.com/quinton-8/project/internal/handlers"
+	"github.com/quinton-8/project/internal/sms"
 	"github.com/quinton-8/project/internal/worker"
 )
 
 func main() {
 	if err := godotenv.Load(); err != nil {
-		log.Println("Warning: No .env file found. Relying on system environment variables.")
+		log.Println("Notice: No .env file found. Relying on system environment variables.")
 	}
 	fmt.Println("Starting Taifa Care Server...")
 
@@ -30,8 +35,22 @@ func main() {
 	}
 	defer store.Close()
 
-	// Initialize handlers with the store
-	appHandlers := handlers.NewAppHandler(store)
+	// Initialize SMS Provider (Africa's Talking if credentials exist, otherwise Mock Provider)
+	var smsProvider sms.SMSProvider
+	atAPIKey := os.Getenv("AT_API_KEY")
+	atUsername := os.Getenv("AT_USERNAME")
+	atSenderID := os.Getenv("AT_SENDER_ID")
+
+	if atAPIKey != "" && atUsername != "" {
+		log.Printf("[SMS] Initializing Africa's Talking Provider (Username: %s)\n", atUsername)
+		smsProvider = sms.NewAfricasTalkingProvider(atAPIKey, atUsername, atSenderID)
+	} else {
+		log.Println("[SMS] No Africa's Talking credentials found. Initializing in-memory Mock SMS Provider.")
+		smsProvider = sms.NewMockProvider()
+	}
+
+	// Initialize handlers with the store and SMS provider
+	appHandlers := handlers.NewAppHandlerWithSMS(store, smsProvider)
 
 	mux := http.NewServeMux()
 
@@ -70,11 +89,46 @@ func main() {
 	// AI Recommendation Route
 	mux.HandleFunc("GET /ai/recommend", appHandlers.AIRecommendDoctors)
 
-	// START THE BACKGROUND WORKER
-	go worker.StartReminderJob(store)
+	// Application Context with Graceful Shutdown
+	appCtx, stopApp := context.WithCancel(context.Background())
+	defer stopApp()
 
-	log.Println("Server running on port 8080")
-	if err := http.ListenAndServe(":8080", mux); err != nil {
+	// START THE RESILIENT BACKGROUND WORKER
+	go worker.StartReminderJobWithContext(appCtx, store, smsProvider, 1*time.Minute)
+
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+
+	server := &http.Server{
+		Addr:    ":" + port,
+		Handler: mux,
+	}
+
+	// Server shutdown channel on SIGINT / SIGTERM
+	serverErrors := make(chan error, 1)
+	go func() {
+		log.Printf("Server running on port %s\n", port)
+		serverErrors <- server.ListenAndServe()
+	}()
+
+	shutdown := make(chan os.Signal, 1)
+	signal.Notify(shutdown, os.Interrupt, syscall.SIGTERM)
+
+	select {
+	case err := <-serverErrors:
 		log.Fatalf("Server failed to start: %v", err)
+	case sig := <-shutdown:
+		log.Printf("Received signal %v: shutting down gracefully...\n", sig)
+		stopApp() // Signal worker to stop
+
+		ctxTimeout, cancelTimeout := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancelTimeout()
+
+		if err := server.Shutdown(ctxTimeout); err != nil {
+			log.Printf("Forced shutdown after error: %v\n", err)
+			_ = server.Close()
+		}
 	}
 }

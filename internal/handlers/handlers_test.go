@@ -10,6 +10,7 @@ import (
 
 	"github.com/quinton-8/project/internal/database"
 	"github.com/quinton-8/project/internal/models"
+	"github.com/quinton-8/project/internal/sms"
 )
 
 func setupTestHandler() (*AppHandler, database.Store) {
@@ -567,3 +568,49 @@ func TestAIRecommendDoctorsValidation(t *testing.T) {
 		t.Errorf("expected status %d for missing query params, got %d", http.StatusBadRequest, rec.Code)
 	}
 }
+
+func TestHandlerSMSNotifications(t *testing.T) {
+	store := database.NewDataStore()
+	mockSMS := sms.NewMockProvider()
+	handler := NewAppHandlerWithSMS(store, mockSMS)
+
+	_ = store.CreateClient(models.Client{
+		ID:          "parent-sms-1",
+		Name:        "Mama Baraka",
+		PhoneNumber: "0711223344",
+	})
+
+	// 1. Book and Confirm appointment -> should send confirmation SMS
+	bookApp := models.Appointment{
+		ID:            "apt-sms-1",
+		DoctorID:      "doc-1",
+		ClientID:      "parent-sms-1",
+		ScheduledTime: time.Now().Add(2 * time.Hour),
+		Status:        "pending_confirmation",
+	}
+	_ = store.CreateAppointment(bookApp)
+
+	confirmPayload := map[string]interface{}{
+		"appointment_id": "apt-sms-1",
+		"departure_time": time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339),
+		"reminder_mode":  "custom",
+		"custom_reminder_mins": 30,
+	}
+	body, _ := json.Marshal(confirmPayload)
+	req := httptest.NewRequest(http.MethodPost, "/appointments/confirm", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	handler.ConfirmAppointment(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", rec.Code)
+	}
+
+	// Give async goroutine a brief moment
+	time.Sleep(50 * time.Millisecond)
+
+	sent := mockSMS.GetSentMessages()
+	if len(sent) == 0 {
+		t.Error("expected booking confirmation SMS to be dispatched")
+	}
+}
+

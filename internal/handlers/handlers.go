@@ -15,15 +15,30 @@ import (
 	"github.com/google/generative-ai-go/genai"
 	"github.com/quinton-8/project/internal/database"
 	"github.com/quinton-8/project/internal/models"
+	"github.com/quinton-8/project/internal/sms"
 	"google.golang.org/api/option"
 )
 
 type AppHandler struct {
 	Store database.Store
+	SMS   sms.SMSProvider
 }
 
 func NewAppHandler(store database.Store) *AppHandler {
-	return &AppHandler{Store: store}
+	return &AppHandler{
+		Store: store,
+		SMS:   sms.NewMockProvider(),
+	}
+}
+
+func NewAppHandlerWithSMS(store database.Store, smsProvider sms.SMSProvider) *AppHandler {
+	if smsProvider == nil {
+		smsProvider = sms.NewMockProvider()
+	}
+	return &AppHandler{
+		Store: store,
+		SMS:   smsProvider,
+	}
 }
 
 // HealthCheck is a simple endpoint to verify the API is running
@@ -276,14 +291,14 @@ func (h *AppHandler) GetDoctorCongestion(w http.ResponseWriter, r *http.Request)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"doctor_id":            doc.ID,
-		"doctor_name":          doc.Name,
-		"specialty":            doc.Specialty,
-		"hospital":             doc.Hospital,
-		"current_queue":        doc.CurrentQueue,
-		"avg_consult_time":     doc.AvgConsultTime,
-		"estimated_wait_mins":  waitMins,
-		"congestion_level":     congestionLevel,
+		"doctor_id":             doc.ID,
+		"doctor_name":           doc.Name,
+		"specialty":             doc.Specialty,
+		"hospital":              doc.Hospital,
+		"current_queue":         doc.CurrentQueue,
+		"avg_consult_time":      doc.AvgConsultTime,
+		"estimated_wait_mins":   waitMins,
+		"congestion_level":      congestionLevel,
 		"available_slots_count": len(doc.AvailableTime),
 	})
 }
@@ -598,7 +613,7 @@ func (h *AppHandler) BookAppointment(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// ConfirmAppointment finalizes the booking after transport/time agreement
+// ConfirmAppointment finalizes the booking after transport/time agreement and sends confirmation SMS
 func (h *AppHandler) ConfirmAppointment(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		AppointmentID      string  `json:"appointment_id"`
@@ -632,10 +647,11 @@ func (h *AppHandler) ConfirmAppointment(w http.ResponseWriter, r *http.Request) 
 		app.DepartureTime = time.Now().Add(1 * time.Hour)
 	}
 
+	doc, _ := h.Store.GetDoctor(app.DoctorID)
+
 	var reminderTime time.Time
 	if req.ReminderMode == "auto" {
-		doc, err := h.Store.GetDoctor(app.DoctorID)
-		if err == nil {
+		if doc.ID != "" {
 			dist := HaversineDistance(req.UserLat, req.UserLng, doc.Lat, doc.Lng)
 			travelTimeMins := int(math.Round(dist * 2)) // Assuming 0.5 km/min in city traffic
 			totalBufferMins := travelTimeMins + 15      // 15 mins before travel
@@ -656,6 +672,21 @@ func (h *AppHandler) ConfirmAppointment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Dispatch Instant Booking Confirmation SMS
+	if h.SMS != nil {
+		client, _ := h.Store.GetClient(app.ClientID)
+		if client.PhoneNumber != "" {
+			clientName := client.Name
+			if clientName == "" {
+				clientName = "Valued Parent"
+			}
+			msg := sms.BookingConfirmationTemplate(clientName, doc.Name, doc.Hospital, app.ScheduledTime)
+			go func() {
+				_ = h.SMS.SendSMS(context.Background(), client.PhoneNumber, msg)
+			}()
+		}
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"message":     "Appointment confirmed. SMS reminder scheduled successfully.",
@@ -663,7 +694,7 @@ func (h *AppHandler) ConfirmAppointment(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-// CancelAppointment handles cancellations and triggers automatic waitlist reallocation cascade
+// CancelAppointment handles cancellations and triggers automatic waitlist reallocation cascade with SMS notification
 func (h *AppHandler) CancelAppointment(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		AppointmentID string `json:"appointment_id"`
@@ -703,6 +734,22 @@ func (h *AppHandler) CancelAppointment(w http.ResponseWriter, r *http.Request) {
 			waitlistEntry.Status = "allocated"
 			_ = h.Store.UpdateWaitlistEntry(waitlistEntry)
 			reallocatedAppointment = &newApp
+
+			// Dispatch Instant SMS Alert to the waitlisted parent!
+			if h.SMS != nil {
+				client, _ := h.Store.GetClient(waitlistEntry.ClientID)
+				doc, _ := h.Store.GetDoctor(app.DoctorID)
+				if client.PhoneNumber != "" {
+					clientName := client.Name
+					if clientName == "" {
+						clientName = "Valued Parent"
+					}
+					msg := sms.WaitlistReallocatedTemplate(clientName, doc.Name, doc.Hospital, newApp.ScheduledTime)
+					go func() {
+						_ = h.SMS.SendSMS(context.Background(), client.PhoneNumber, msg)
+					}()
+				}
+			}
 		}
 	}
 
