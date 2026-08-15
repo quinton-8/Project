@@ -2,13 +2,15 @@ package database
 
 import (
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/quinton-8/project/internal/models"
 )
 
-// DataStore represents our in-memory database
+// DataStore represents our in-memory database with mutex protection for concurrency safety
 type DataStore struct {
+	mu           sync.RWMutex
 	Doctors      map[string]models.Doctor
 	Clients      map[string]models.Client
 	Appointments map[string]models.Appointment
@@ -44,7 +46,7 @@ func NewDataStore() *DataStore {
 		Lng:  34.7500,
 	}
 
-// Seed Data: Contractual and Independent Doctors in the target region
+	// Seed Data: Contractual and Independent Doctors in the target region
 	store.Doctors["doc-1"] = models.Doctor{
 		ID:             "doc-1",
 		Name:           "Dr. Sarah Ochieng",
@@ -96,8 +98,11 @@ func NewDataStore() *DataStore {
 	return store
 }
 
-// GetAvailableDoctors filters doctors by city and enrollment status
+// GetAvailableDoctors filters doctors by city and enrollment status with thread safety
 func (ds *DataStore) GetAvailableDoctors(city string) []models.Doctor {
+	ds.mu.RLock()
+	defer ds.mu.RUnlock()
+
 	var available []models.Doctor
 	for _, doc := range ds.Doctors {
 		if doc.City == city && doc.IsEnrolled && len(doc.AvailableTime) > 0 {
@@ -107,8 +112,59 @@ func (ds *DataStore) GetAvailableDoctors(city string) []models.Doctor {
 	return available
 }
 
-// CreateAppointment saves a new booking
+// GetAllDoctors returns a copy of all doctors in the store with thread safety
+func (ds *DataStore) GetAllDoctors() []models.Doctor {
+	ds.mu.RLock()
+	defer ds.mu.RUnlock()
+
+	doctors := make([]models.Doctor, 0, len(ds.Doctors))
+	for _, doc := range ds.Doctors {
+		doctors = append(doctors, doc)
+	}
+	return doctors
+}
+
+// GetDoctor retrieves a doctor by ID with thread safety
+func (ds *DataStore) GetDoctor(id string) (models.Doctor, error) {
+	ds.mu.RLock()
+	defer ds.mu.RUnlock()
+
+	doc, exists := ds.Doctors[id]
+	if !exists {
+		return models.Doctor{}, errors.New("doctor not found")
+	}
+	return doc, nil
+}
+
+// GetAllHospitals returns a copy of all hospitals in the store with thread safety
+func (ds *DataStore) GetAllHospitals() []models.Hospital {
+	ds.mu.RLock()
+	defer ds.mu.RUnlock()
+
+	hospitals := make([]models.Hospital, 0, len(ds.Hospitals))
+	for _, hosp := range ds.Hospitals {
+		hospitals = append(hospitals, hosp)
+	}
+	return hospitals
+}
+
+// GetAllAppointments returns a copy of all appointments with thread safety
+func (ds *DataStore) GetAllAppointments() []models.Appointment {
+	ds.mu.RLock()
+	defer ds.mu.RUnlock()
+
+	appointments := make([]models.Appointment, 0, len(ds.Appointments))
+	for _, app := range ds.Appointments {
+		appointments = append(appointments, app)
+	}
+	return appointments
+}
+
+// CreateAppointment saves a new booking with thread safety
 func (ds *DataStore) CreateAppointment(app models.Appointment) error {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+
 	if _, exists := ds.Appointments[app.ID]; exists {
 		return errors.New("appointment ID already exists")
 	}
@@ -116,8 +172,11 @@ func (ds *DataStore) CreateAppointment(app models.Appointment) error {
 	return nil
 }
 
-// GetAppointment retrieves an appointment by its ID
+// GetAppointment retrieves an appointment by its ID with thread safety
 func (ds *DataStore) GetAppointment(id string) (models.Appointment, error) {
+	ds.mu.RLock()
+	defer ds.mu.RUnlock()
+
 	app, exists := ds.Appointments[id]
 	if !exists {
 		return models.Appointment{}, errors.New("appointment not found")
@@ -125,8 +184,11 @@ func (ds *DataStore) GetAppointment(id string) (models.Appointment, error) {
 	return app, nil
 }
 
-// UpdateAppointment replaces an existing appointment with updated data
+// UpdateAppointment replaces an existing appointment with updated data with thread safety
 func (ds *DataStore) UpdateAppointment(app models.Appointment) error {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+
 	if _, exists := ds.Appointments[app.ID]; !exists {
 		return errors.New("appointment not found")
 	}
