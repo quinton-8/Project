@@ -49,6 +49,252 @@ func (h *AppHandler) GetDoctors(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(doctors)
 }
 
+// EnrollDoctor registers a new pediatrician or contractual surgeon
+func (h *AppHandler) EnrollDoctor(w http.ResponseWriter, r *http.Request) {
+	var doc models.Doctor
+	if err := json.NewDecoder(r.Body).Decode(&doc); err != nil {
+		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	if doc.Name == "" || doc.Specialty == "" || doc.Hospital == "" {
+		http.Error(w, "Name, specialty, and hospital are required fields", http.StatusBadRequest)
+		return
+	}
+
+	if doc.ID == "" {
+		doc.ID = fmt.Sprintf("doc-%d", time.Now().UnixNano())
+	}
+	if doc.City == "" {
+		doc.City = "Kisumu"
+	}
+	doc.IsEnrolled = true
+	if doc.Rating == 0 {
+		doc.Rating = 5.0
+	}
+	if doc.AvgConsultTime == 0 {
+		doc.AvgConsultTime = 15
+	}
+
+	if err := h.Store.CreateDoctor(doc); err != nil {
+		http.Error(w, "Failed to enroll doctor: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"message": "Doctor enrolled successfully",
+		"doctor":  doc,
+	})
+}
+
+// UpdateDoctorAvailability updates consultation slots for a doctor
+func (h *AppHandler) UpdateDoctorAvailability(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DoctorID      string   `json:"doctor_id"`
+		AvailableTime []string `json:"available_time"` // ISO 8601 strings
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	if req.DoctorID == "" {
+		http.Error(w, "doctor_id is required", http.StatusBadRequest)
+		return
+	}
+
+	var parsedTimes []time.Time
+	for _, tStr := range req.AvailableTime {
+		t, err := time.Parse(time.RFC3339, tStr)
+		if err == nil {
+			parsedTimes = append(parsedTimes, t)
+		}
+	}
+
+	if err := h.Store.SetDoctorAvailability(req.DoctorID, parsedTimes); err != nil {
+		http.Error(w, "Failed to update availability: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"message":   "Availability updated successfully",
+		"doctor_id": req.DoctorID,
+		"slots":     len(parsedTimes),
+	})
+}
+
+// UpdateDoctorProfile updates doctor clinic location, specialty, or details
+func (h *AppHandler) UpdateDoctorProfile(w http.ResponseWriter, r *http.Request) {
+	var doc models.Doctor
+	if err := json.NewDecoder(r.Body).Decode(&doc); err != nil {
+		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	if doc.ID == "" {
+		http.Error(w, "Doctor ID is required for profile update", http.StatusBadRequest)
+		return
+	}
+
+	if err := h.Store.UpdateDoctor(doc); err != nil {
+		http.Error(w, "Failed to update doctor profile: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"message": "Doctor profile updated successfully",
+		"doctor":  doc,
+	})
+}
+
+// RegisterPharmacy adds a new partner pharmacy
+func (h *AppHandler) RegisterPharmacy(w http.ResponseWriter, r *http.Request) {
+	var pharm models.Pharmacy
+	if err := json.NewDecoder(r.Body).Decode(&pharm); err != nil {
+		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	if pharm.Name == "" {
+		http.Error(w, "Pharmacy name is required", http.StatusBadRequest)
+		return
+	}
+
+	if pharm.ID == "" {
+		pharm.ID = fmt.Sprintf("pharm-%d", time.Now().UnixNano())
+	}
+	if pharm.City == "" {
+		pharm.City = "Kisumu"
+	}
+
+	if err := h.Store.CreatePharmacy(pharm); err != nil {
+		http.Error(w, "Failed to register pharmacy: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"message":  "Pharmacy registered successfully",
+		"pharmacy": pharm,
+	})
+}
+
+// GetNearestPharmacies returns partner pharmacies sorted by distance from coordinates
+func (h *AppHandler) GetNearestPharmacies(w http.ResponseWriter, r *http.Request) {
+	latStr := r.URL.Query().Get("lat")
+	lngStr := r.URL.Query().Get("lng")
+
+	userLat, errLat := strconv.ParseFloat(latStr, 64)
+	userLng, errLng := strconv.ParseFloat(lngStr, 64)
+
+	if errLat != nil || errLng != nil {
+		http.Error(w, "Invalid latitude or longitude provided", http.StatusBadRequest)
+		return
+	}
+
+	type PharmacyWithDistance struct {
+		models.Pharmacy
+		DistanceKM float64 `json:"distance_km"`
+	}
+
+	pharmacies, err := h.Store.GetAllPharmacies()
+	if err != nil {
+		http.Error(w, "Failed to retrieve pharmacies: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	results := make([]PharmacyWithDistance, 0, len(pharmacies))
+	for _, p := range pharmacies {
+		dist := HaversineDistance(userLat, userLng, p.Lat, p.Lng)
+		results = append(results, PharmacyWithDistance{
+			Pharmacy:   p,
+			DistanceKM: math.Round(dist*100) / 100,
+		})
+	}
+
+	sort.Slice(results, func(i, j int) bool {
+		return results[i].DistanceKM < results[j].DistanceKM
+	})
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(results)
+}
+
+// RegisterClient onboard parents/guardians with contact details
+func (h *AppHandler) RegisterClient(w http.ResponseWriter, r *http.Request) {
+	var client models.Client
+	if err := json.NewDecoder(r.Body).Decode(&client); err != nil {
+		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	if client.Name == "" {
+		http.Error(w, "Client name is required", http.StatusBadRequest)
+		return
+	}
+
+	if client.ID == "" {
+		client.ID = fmt.Sprintf("client-%d", time.Now().UnixNano())
+	}
+	client.Registered = true
+
+	if err := h.Store.CreateClient(client); err != nil {
+		http.Error(w, "Failed to register client: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"message": "Client registered successfully",
+		"client":  client,
+	})
+}
+
+// UpdateClientPickupPoint updates a parent's saved pickup coordinates and landmark
+func (h *AppHandler) UpdateClientPickupPoint(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ClientID         string  `json:"client_id"`
+		SavedPickupPoint string  `json:"saved_pickup_point"`
+		LocationLat      float64 `json:"location_lat"`
+		LocationLong     float64 `json:"location_long"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	client, err := h.Store.GetClient(req.ClientID)
+	if err != nil {
+		http.Error(w, "Client not found", http.StatusNotFound)
+		return
+	}
+
+	if req.SavedPickupPoint != "" {
+		client.SavedPickupPoint = req.SavedPickupPoint
+	}
+	if req.LocationLat != 0 || req.LocationLong != 0 {
+		client.LocationLat = req.LocationLat
+		client.LocationLong = req.LocationLong
+	}
+
+	if err := h.Store.UpdateClient(client); err != nil {
+		http.Error(w, "Failed to update pickup point: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"message": "Pickup point updated successfully",
+		"client":  client,
+	})
+}
+
 // BookAppointment handles the core scheduling and transport logic
 func (h *AppHandler) BookAppointment(w http.ResponseWriter, r *http.Request) {
 	var req models.Appointment

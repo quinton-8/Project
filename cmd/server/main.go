@@ -34,18 +34,30 @@ func main() {
 	appHandlers := handlers.NewAppHandler(store)
 
 	mux := http.NewServeMux()
-	// Routes
+
+	// Core / Discovery Routes
 	mux.HandleFunc("GET /", appHandlers.HealthCheck)
 	mux.HandleFunc("GET /doctors", appHandlers.GetDoctors)
-	mux.HandleFunc("POST /appointments/book", appHandlers.BookAppointment)
-
-	// New Routes for expanding logic
-	mux.HandleFunc("POST /appointments/confirm", appHandlers.ConfirmAppointment)
-	mux.HandleFunc("POST /appointments/cancel", appHandlers.CancelAppointment)
 	mux.HandleFunc("GET /hospitals/nearest", appHandlers.GetNearestHospitals)
 	mux.HandleFunc("GET /doctors/smart-match", appHandlers.SmartMatchDoctors)
 
-	// AI recommendation route
+	// Provider & Pharmacy Onboarding (Sprint 2)
+	mux.HandleFunc("POST /doctors/enroll", appHandlers.EnrollDoctor)
+	mux.HandleFunc("PUT /doctors/availability", appHandlers.UpdateDoctorAvailability)
+	mux.HandleFunc("PUT /doctors/profile", appHandlers.UpdateDoctorProfile)
+	mux.HandleFunc("POST /pharmacies", appHandlers.RegisterPharmacy)
+	mux.HandleFunc("GET /pharmacies/nearest", appHandlers.GetNearestPharmacies)
+
+	// Client Onboarding & Saved Locations (Sprint 2)
+	mux.HandleFunc("POST /clients/register", appHandlers.RegisterClient)
+	mux.HandleFunc("PUT /clients/pickup-point", appHandlers.UpdateClientPickupPoint)
+
+	// Appointment Routes
+	mux.HandleFunc("POST /appointments/book", appHandlers.BookAppointment)
+	mux.HandleFunc("POST /appointments/confirm", appHandlers.ConfirmAppointment)
+	mux.HandleFunc("POST /appointments/cancel", appHandlers.CancelAppointment)
+
+	// AI Recommendation Route
 	mux.HandleFunc("GET /ai/recommend", appHandlers.AIRecommendDoctors)
 
 	// START THE BACKGROUND WORKER
