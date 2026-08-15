@@ -15,6 +15,7 @@ type DataStore struct {
 	Clients      map[string]models.Client
 	Appointments map[string]models.Appointment
 	Hospitals    map[string]models.Hospital
+	Pharmacies   map[string]models.Pharmacy
 }
 
 // NewDataStore initializes the store with seed data
@@ -24,26 +25,55 @@ func NewDataStore() *DataStore {
 		Clients:      make(map[string]models.Client),
 		Appointments: make(map[string]models.Appointment),
 		Hospitals:    make(map[string]models.Hospital),
+		Pharmacies:   make(map[string]models.Pharmacy),
 	}
 
 	// Seed Data: Hospitals in Kisumu
 	store.Hospitals["hosp-1"] = models.Hospital{
-		ID:   "hosp-1",
-		Name: "Aga Khan Hospital Kisumu",
-		Lat:  -0.1035,
-		Lng:  34.7550,
+		ID:           "hosp-1",
+		Name:         "Aga Khan Hospital Kisumu",
+		City:         "Kisumu",
+		ContactPhone: "+254700111222",
+		Lat:          -0.1035,
+		Lng:          34.7550,
 	}
 	store.Hospitals["hosp-2"] = models.Hospital{
-		ID:   "hosp-2",
-		Name: "Jaramogi Oginga Odinga Teaching and Referral Hospital",
-		Lat:  -0.0900,
-		Lng:  34.7700,
+		ID:           "hosp-2",
+		Name:         "Jaramogi Oginga Odinga Teaching and Referral Hospital",
+		City:         "Kisumu",
+		ContactPhone: "+254700222333",
+		Lat:          -0.0900,
+		Lng:          34.7700,
 	}
 	store.Hospitals["hosp-3"] = models.Hospital{
-		ID:   "hosp-3",
-		Name: "Milimani Independent Clinic",
-		Lat:  -0.1100,
-		Lng:  34.7500,
+		ID:           "hosp-3",
+		Name:         "Milimani Independent Clinic",
+		City:         "Kisumu",
+		ContactPhone: "+254700333444",
+		Lat:          -0.1100,
+		Lng:          34.7500,
+	}
+
+	// Seed Data: Pharmacies in Kisumu
+	store.Pharmacies["pharm-1"] = models.Pharmacy{
+		ID:          "pharm-1",
+		Name:        "Kisumu Mega Plaza Chemist",
+		Address:     "Oginga Odinga St",
+		City:        "Kisumu",
+		Phone:       "+254711100200",
+		Lat:         -0.1020,
+		Lng:         34.7530,
+		IsOpen24hrs: true,
+	}
+	store.Pharmacies["pharm-2"] = models.Pharmacy{
+		ID:          "pharm-2",
+		Name:        "Milimani Pediatrics Pharmacy",
+		Address:     "Milimani Road",
+		City:        "Kisumu",
+		Phone:       "+254711200300",
+		Lat:         -0.1090,
+		Lng:         34.7510,
+		IsOpen24hrs: false,
 	}
 
 	// Seed Data: Doctors
@@ -148,6 +178,23 @@ func (ds *DataStore) CreateDoctor(doc models.Doctor) error {
 	return nil
 }
 
+// UpdateDoctor updates a doctor's profile details
+func (ds *DataStore) UpdateDoctor(doc models.Doctor) error {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+
+	existing, exists := ds.Doctors[doc.ID]
+	if !exists {
+		return errors.New("doctor not found")
+	}
+	// Retain available times if not explicitly passed
+	if len(doc.AvailableTime) == 0 {
+		doc.AvailableTime = existing.AvailableTime
+	}
+	ds.Doctors[doc.ID] = doc
+	return nil
+}
+
 // UpdateDoctorQueue updates a doctor's live queue count
 func (ds *DataStore) UpdateDoctorQueue(id string, queue int) error {
 	ds.mu.Lock()
@@ -159,6 +206,20 @@ func (ds *DataStore) UpdateDoctorQueue(id string, queue int) error {
 	}
 	doc.CurrentQueue = queue
 	ds.Doctors[id] = doc
+	return nil
+}
+
+// SetDoctorAvailability updates a doctor's available slots
+func (ds *DataStore) SetDoctorAvailability(doctorID string, times []time.Time) error {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+
+	doc, exists := ds.Doctors[doctorID]
+	if !exists {
+		return errors.New("doctor not found")
+	}
+	doc.AvailableTime = times
+	ds.Doctors[doctorID] = doc
 	return nil
 }
 
@@ -196,6 +257,30 @@ func (ds *DataStore) CreateHospital(hosp models.Hospital) error {
 	}
 	ds.Hospitals[hosp.ID] = hosp
 	return nil
+}
+
+// CreatePharmacy registers a new pharmacy in memory
+func (ds *DataStore) CreatePharmacy(pharm models.Pharmacy) error {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+
+	if _, exists := ds.Pharmacies[pharm.ID]; exists {
+		return errors.New("pharmacy already exists")
+	}
+	ds.Pharmacies[pharm.ID] = pharm
+	return nil
+}
+
+// GetAllPharmacies returns all pharmacies in memory
+func (ds *DataStore) GetAllPharmacies() ([]models.Pharmacy, error) {
+	ds.mu.RLock()
+	defer ds.mu.RUnlock()
+
+	pharmacies := make([]models.Pharmacy, 0, len(ds.Pharmacies))
+	for _, p := range ds.Pharmacies {
+		pharmacies = append(pharmacies, p)
+	}
+	return pharmacies, nil
 }
 
 // GetAllAppointments returns a copy of all appointments with thread safety
@@ -265,6 +350,18 @@ func (ds *DataStore) CreateClient(client models.Client) error {
 
 	if _, exists := ds.Clients[client.ID]; exists {
 		return errors.New("client already exists")
+	}
+	ds.Clients[client.ID] = client
+	return nil
+}
+
+// UpdateClient updates an existing client record
+func (ds *DataStore) UpdateClient(client models.Client) error {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+
+	if _, exists := ds.Clients[client.ID]; !exists {
+		return errors.New("client not found")
 	}
 	ds.Clients[client.ID] = client
 	return nil

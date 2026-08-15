@@ -1,6 +1,8 @@
 package database
 
 import (
+	"time"
+
 	"github.com/quinton-8/project/internal/models"
 )
 
@@ -11,12 +13,18 @@ type Store interface {
 	GetAllDoctors() ([]models.Doctor, error)
 	GetDoctor(id string) (models.Doctor, error)
 	CreateDoctor(doc models.Doctor) error
+	UpdateDoctor(doc models.Doctor) error
 	UpdateDoctorQueue(id string, queue int) error
+	SetDoctorAvailability(doctorID string, times []time.Time) error
 
 	// Hospitals
 	GetAllHospitals() ([]models.Hospital, error)
 	GetHospital(id string) (models.Hospital, error)
 	CreateHospital(hosp models.Hospital) error
+
+	// Pharmacies
+	CreatePharmacy(pharm models.Pharmacy) error
+	GetAllPharmacies() ([]models.Pharmacy, error)
 
 	// Appointments
 	CreateAppointment(app models.Appointment) error
@@ -27,6 +35,7 @@ type Store interface {
 	// Clients
 	GetClient(id string) (models.Client, error)
 	CreateClient(client models.Client) error
+	UpdateClient(client models.Client) error
 
 	// Lifecycle
 	Close() error

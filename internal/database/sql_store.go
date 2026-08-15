@@ -58,8 +58,22 @@ func (s *SQLStore) migrate() error {
 	CREATE TABLE IF NOT EXISTS hospitals (
 		id TEXT PRIMARY KEY,
 		name TEXT NOT NULL,
+		city TEXT NOT NULL DEFAULT 'Kisumu',
+		contact_phone TEXT,
 		lat REAL NOT NULL,
 		lng REAL NOT NULL,
+		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+	);
+
+	CREATE TABLE IF NOT EXISTS pharmacies (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL,
+		address TEXT,
+		city TEXT NOT NULL DEFAULT 'Kisumu',
+		phone TEXT,
+		lat REAL NOT NULL,
+		lng REAL NOT NULL,
+		is_open_24hrs BOOLEAN NOT NULL DEFAULT 0,
 		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 	);
 
@@ -90,10 +104,15 @@ func (s *SQLStore) migrate() error {
 	CREATE TABLE IF NOT EXISTS clients (
 		id TEXT PRIMARY KEY,
 		name TEXT NOT NULL,
+		phone_number TEXT,
+		email TEXT,
+		child_name TEXT,
 		location_lat REAL NOT NULL DEFAULT 0.0,
 		location_long REAL NOT NULL DEFAULT 0.0,
+		saved_pickup_point TEXT,
 		registered BOOLEAN NOT NULL DEFAULT 0,
-		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+		updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 	);
 
 	CREATE TABLE IF NOT EXISTS appointments (
@@ -117,7 +136,7 @@ func (s *SQLStore) migrate() error {
 	return err
 }
 
-// seed populates initial Kisumu clinics, hospitals, and pediatricians
+// seed populates initial Kisumu clinics, hospitals, pharmacies, and pediatricians
 func (s *SQLStore) seed() error {
 	var count int
 	err := s.db.QueryRow("SELECT COUNT(*) FROM hospitals").Scan(&count)
@@ -130,12 +149,23 @@ func (s *SQLStore) seed() error {
 
 	// Seed Hospitals
 	hospitals := []models.Hospital{
-		{ID: "hosp-1", Name: "Aga Khan Hospital Kisumu", Lat: -0.1035, Lng: 34.7550},
-		{ID: "hosp-2", Name: "Jaramogi Oginga Odinga Teaching and Referral Hospital", Lat: -0.0900, Lng: 34.7700},
-		{ID: "hosp-3", Name: "Milimani Independent Clinic", Lat: -0.1100, Lng: 34.7500},
+		{ID: "hosp-1", Name: "Aga Khan Hospital Kisumu", City: "Kisumu", ContactPhone: "+254700111222", Lat: -0.1035, Lng: 34.7550},
+		{ID: "hosp-2", Name: "Jaramogi Oginga Odinga Teaching and Referral Hospital", City: "Kisumu", ContactPhone: "+254700222333", Lat: -0.0900, Lng: 34.7700},
+		{ID: "hosp-3", Name: "Milimani Independent Clinic", City: "Kisumu", ContactPhone: "+254700333444", Lat: -0.1100, Lng: 34.7500},
 	}
 	for _, h := range hospitals {
 		if err := s.CreateHospital(h); err != nil {
+			return err
+		}
+	}
+
+	// Seed Pharmacies
+	pharmacies := []models.Pharmacy{
+		{ID: "pharm-1", Name: "Kisumu Mega Plaza Chemist", Address: "Oginga Odinga St", City: "Kisumu", Phone: "+254711100200", Lat: -0.1020, Lng: 34.7530, IsOpen24hrs: true},
+		{ID: "pharm-2", Name: "Milimani Pediatrics Pharmacy", Address: "Milimani Road", City: "Kisumu", Phone: "+254711200300", Lat: -0.1090, Lng: 34.7510, IsOpen24hrs: false},
+	}
+	for _, p := range pharmacies {
+		if err := s.CreatePharmacy(p); err != nil {
 			return err
 		}
 	}
@@ -345,6 +375,33 @@ func (s *SQLStore) CreateDoctor(doc models.Doctor) error {
 	return tx.Commit()
 }
 
+// UpdateDoctor updates an existing doctor profile
+func (s *SQLStore) UpdateDoctor(doc models.Doctor) error {
+	query := `
+	UPDATE doctors
+	SET name = ?, specialty = ?, hospital = ?, is_contractual = ?,
+	    city = ?, is_enrolled = ?, lat = ?, lng = ?,
+	    avg_consult_time = ?, rating = ?
+	WHERE id = ?
+	`
+	result, err := s.db.Exec(query,
+		doc.Name, doc.Specialty, doc.Hospital, doc.IsContractual,
+		doc.City, doc.IsEnrolled, doc.Lat, doc.Lng,
+		doc.AvgConsultTime, doc.Rating, doc.ID,
+	)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return errors.New("doctor not found")
+	}
+	return nil
+}
+
 // UpdateDoctorQueue updates a doctor's live waiting queue
 func (s *SQLStore) UpdateDoctorQueue(id string, queue int) error {
 	result, err := s.db.Exec("UPDATE doctors SET current_queue = ? WHERE id = ?", queue, id)
@@ -359,6 +416,28 @@ func (s *SQLStore) UpdateDoctorQueue(id string, queue int) error {
 		return errors.New("doctor not found")
 	}
 	return nil
+}
+
+// SetDoctorAvailability replaces a doctor's active availability slots
+func (s *SQLStore) SetDoctorAvailability(doctorID string, times []time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// Clear unbooked future slots
+	if _, err := tx.Exec("DELETE FROM doctor_schedules WHERE doctor_id = ? AND is_booked = 0", doctorID); err != nil {
+		return err
+	}
+
+	for _, t := range times {
+		if _, err := tx.Exec("INSERT INTO doctor_schedules (doctor_id, available_time, is_booked) VALUES (?, ?, 0)", doctorID, t); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
 }
 
 func (s *SQLStore) getAllDoctorSchedules() (map[string][]time.Time, error) {
@@ -400,7 +479,7 @@ func (s *SQLStore) getDoctorAvailableTimes(doctorID string) ([]time.Time, error)
 
 // GetAllHospitals retrieves all hospitals from the database
 func (s *SQLStore) GetAllHospitals() ([]models.Hospital, error) {
-	rows, err := s.db.Query("SELECT id, name, lat, lng FROM hospitals")
+	rows, err := s.db.Query("SELECT id, name, city, COALESCE(contact_phone, ''), lat, lng FROM hospitals")
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +488,7 @@ func (s *SQLStore) GetAllHospitals() ([]models.Hospital, error) {
 	var hospitals []models.Hospital
 	for rows.Next() {
 		var h models.Hospital
-		if err := rows.Scan(&h.ID, &h.Name, &h.Lat, &h.Lng); err != nil {
+		if err := rows.Scan(&h.ID, &h.Name, &h.City, &h.ContactPhone, &h.Lat, &h.Lng); err != nil {
 			return nil, err
 		}
 		hospitals = append(hospitals, h)
@@ -420,7 +499,8 @@ func (s *SQLStore) GetAllHospitals() ([]models.Hospital, error) {
 // GetHospital retrieves a single hospital by ID
 func (s *SQLStore) GetHospital(id string) (models.Hospital, error) {
 	var h models.Hospital
-	err := s.db.QueryRow("SELECT id, name, lat, lng FROM hospitals WHERE id = ?", id).Scan(&h.ID, &h.Name, &h.Lat, &h.Lng)
+	err := s.db.QueryRow("SELECT id, name, city, COALESCE(contact_phone, ''), lat, lng FROM hospitals WHERE id = ?", id).
+		Scan(&h.ID, &h.Name, &h.City, &h.ContactPhone, &h.Lat, &h.Lng)
 	if errors.Is(err, sql.ErrNoRows) {
 		return models.Hospital{}, errors.New("hospital not found")
 	}
@@ -429,9 +509,46 @@ func (s *SQLStore) GetHospital(id string) (models.Hospital, error) {
 
 // CreateHospital inserts a new hospital record
 func (s *SQLStore) CreateHospital(hosp models.Hospital) error {
-	_, err := s.db.Exec("INSERT INTO hospitals (id, name, lat, lng) VALUES (?, ?, ?, ?)",
-		hosp.ID, hosp.Name, hosp.Lat, hosp.Lng)
+	if hosp.City == "" {
+		hosp.City = "Kisumu"
+	}
+	_, err := s.db.Exec("INSERT INTO hospitals (id, name, city, contact_phone, lat, lng) VALUES (?, ?, ?, ?, ?, ?)",
+		hosp.ID, hosp.Name, hosp.City, hosp.ContactPhone, hosp.Lat, hosp.Lng)
 	return err
+}
+
+// CreatePharmacy inserts a new pharmacy record
+func (s *SQLStore) CreatePharmacy(pharm models.Pharmacy) error {
+	if pharm.City == "" {
+		pharm.City = "Kisumu"
+	}
+	query := `
+	INSERT INTO pharmacies (id, name, address, city, phone, lat, lng, is_open_24hrs)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`
+	_, err := s.db.Exec(query,
+		pharm.ID, pharm.Name, pharm.Address, pharm.City, pharm.Phone, pharm.Lat, pharm.Lng, pharm.IsOpen24hrs,
+	)
+	return err
+}
+
+// GetAllPharmacies retrieves all registered pharmacies
+func (s *SQLStore) GetAllPharmacies() ([]models.Pharmacy, error) {
+	rows, err := s.db.Query("SELECT id, name, COALESCE(address, ''), city, COALESCE(phone, ''), lat, lng, is_open_24hrs FROM pharmacies")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var pharmacies []models.Pharmacy
+	for rows.Next() {
+		var p models.Pharmacy
+		if err := rows.Scan(&p.ID, &p.Name, &p.Address, &p.City, &p.Phone, &p.Lat, &p.Lng, &p.IsOpen24hrs); err != nil {
+			return nil, err
+		}
+		pharmacies = append(pharmacies, p)
+	}
+	return pharmacies, rows.Err()
 }
 
 // CreateAppointment inserts a new appointment booking
@@ -544,8 +661,15 @@ func (s *SQLStore) GetAllAppointments() ([]models.Appointment, error) {
 // GetClient retrieves client by ID
 func (s *SQLStore) GetClient(id string) (models.Client, error) {
 	var c models.Client
-	err := s.db.QueryRow("SELECT id, name, location_lat, location_long, registered FROM clients WHERE id = ?", id).
-		Scan(&c.ID, &c.Name, &c.LocationLat, &c.LocationLong, &c.Registered)
+	query := `
+	SELECT id, name, COALESCE(phone_number, ''), COALESCE(email, ''),
+	       COALESCE(child_name, ''), location_lat, location_long,
+	       COALESCE(saved_pickup_point, ''), registered
+	FROM clients
+	WHERE id = ?
+	`
+	err := s.db.QueryRow(query, id).
+		Scan(&c.ID, &c.Name, &c.PhoneNumber, &c.Email, &c.ChildName, &c.LocationLat, &c.LocationLong, &c.SavedPickupPoint, &c.Registered)
 	if errors.Is(err, sql.ErrNoRows) {
 		return models.Client{}, errors.New("client not found")
 	}
@@ -554,9 +678,42 @@ func (s *SQLStore) GetClient(id string) (models.Client, error) {
 
 // CreateClient inserts a new client record
 func (s *SQLStore) CreateClient(client models.Client) error {
-	_, err := s.db.Exec("INSERT INTO clients (id, name, location_lat, location_long, registered) VALUES (?, ?, ?, ?, ?)",
-		client.ID, client.Name, client.LocationLat, client.LocationLong, client.Registered)
+	query := `
+	INSERT INTO clients (id, name, phone_number, email, child_name, location_lat, location_long, saved_pickup_point, registered)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`
+	_, err := s.db.Exec(query,
+		client.ID, client.Name, client.PhoneNumber, client.Email, client.ChildName,
+		client.LocationLat, client.LocationLong, client.SavedPickupPoint, client.Registered,
+	)
 	return err
+}
+
+// UpdateClient updates an existing client record
+func (s *SQLStore) UpdateClient(client models.Client) error {
+	query := `
+	UPDATE clients
+	SET name = ?, phone_number = ?, email = ?, child_name = ?,
+	    location_lat = ?, location_long = ?, saved_pickup_point = ?,
+	    registered = ?, updated_at = CURRENT_TIMESTAMP
+	WHERE id = ?
+	`
+	result, err := s.db.Exec(query,
+		client.Name, client.PhoneNumber, client.Email, client.ChildName,
+		client.LocationLat, client.LocationLong, client.SavedPickupPoint,
+		client.Registered, client.ID,
+	)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return errors.New("client not found")
+	}
+	return nil
 }
 
 // Close closes the underlying database connection

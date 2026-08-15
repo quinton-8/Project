@@ -6,8 +6,8 @@ import "time"
 type Doctor struct {
 	ID             string      `json:"id"`
 	Name           string      `json:"name"`
-	Specialty      string      `json:"specialty"` // e.g., "Pediatrician"
-	Hospital       string      `json:"hospital"`  // Independent or associated hospital
+	Specialty      string      `json:"specialty"` // e.g., "Pediatrician", "Pediatric Surgeon"
+	Hospital       string      `json:"hospital"`  // Independent clinic or associated hospital
 	IsContractual  bool        `json:"is_contractual"`
 	City           string      `json:"city"` // e.g., "Kisumu"
 	IsEnrolled     bool        `json:"is_enrolled"`
@@ -21,11 +21,15 @@ type Doctor struct {
 
 // Client represents the parent/patient using the app.
 type Client struct {
-	ID           string  `json:"id"`
-	Name         string  `json:"name"`
-	LocationLat  float64 `json:"location_lat"`
-	LocationLong float64 `json:"location_long"`
-	Registered   bool    `json:"registered"`
+	ID               string  `json:"id"`
+	Name             string  `json:"name"`
+	PhoneNumber      string  `json:"phone_number,omitempty"`
+	Email            string  `json:"email,omitempty"`
+	ChildName        string  `json:"child_name,omitempty"`
+	LocationLat      float64 `json:"location_lat"`
+	LocationLong     float64 `json:"location_long"`
+	SavedPickupPoint string  `json:"saved_pickup_point,omitempty"`
+	Registered       bool    `json:"registered"`
 }
 
 // Appointment handles the booking, transport, and scheduling logic.
@@ -43,10 +47,24 @@ type Appointment struct {
 	ReminderSent   bool      `json:"reminder_sent"`
 }
 
-// Hospital represents a physical location for checkups
+// Hospital represents a physical hospital or medical center
 type Hospital struct {
-	ID   string  `json:"id"`
-	Name string  `json:"name"`
-	Lat  float64 `json:"lat"`
-	Lng  float64 `json:"lng"`
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	City         string  `json:"city,omitempty"`
+	ContactPhone string  `json:"contact_phone,omitempty"`
+	Lat          float64 `json:"lat"`
+	Lng          float64 `json:"lng"`
+}
+
+// Pharmacy represents partner pharmacies for medication referrals
+type Pharmacy struct {
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Address     string  `json:"address,omitempty"`
+	City        string  `json:"city"`
+	Phone       string  `json:"phone,omitempty"`
+	Lat         float64 `json:"lat"`
+	Lng         float64 `json:"lng"`
+	IsOpen24hrs bool    `json:"is_open_24hrs"`
 }
