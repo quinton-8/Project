@@ -122,13 +122,13 @@
 ## 💳 Sprint 5: M-Pesa Daraja Payments, Transport Logistics & Health Cards
 **Objective:** Enable transport booking fee payments, M-Pesa STK push, and health card / insurance verification.
 
-- [ ] **Task 5.1: M-Pesa Daraja API Integration**
-  - Implement STK Push (`POST /api/v1/payments/stkpush`) for instant mobile money checkout of transport cost or checkup booking deposits.
-  - Implement M-Pesa callback webhook (`POST /api/v1/payments/callback`) to verify and confirm transaction receipts.
-- [ ] **Task 5.2: Health Card & Insurance Verification Flow**
+- [x] **Task 5.1: M-Pesa Daraja API Integration**
+  - Implement STK Push (`POST /payments/stkpush`) for instant mobile money checkout of transport cost or checkup booking deposits.
+  - Implement M-Pesa callback webhook (`POST /payments/callback`) to verify and confirm transaction receipts.
+- [x] **Task 5.2: Health Card & Insurance Verification Flow**
   - Support NHIF / SHA / Private Insurance card details capture in booking payload.
   - Add logic to allow free/discounted initial checkups to establish patient-doctor agreements.
-- [ ] **Task 5.3: Transport Dispatch & Confirmation Webhook**
+- [x] **Task 5.3: Transport Dispatch & Confirmation Webhook**
   - If `needs_transport` is true, trigger transport request (partner driver or local cab dispatch).
   - Provide departure time acknowledgement endpoint.
 
