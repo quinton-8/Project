@@ -44,6 +44,16 @@ type Store interface {
 	UpdateWaitlistEntry(entry models.WaitlistEntry) error
 	GetWaitlistByDoctor(doctorID string) ([]models.WaitlistEntry, error)
 
+	// Payments & Transactions (Sprint 5)
+	CreatePaymentTransaction(tx models.PaymentTransaction) error
+	GetPaymentTransaction(checkoutRequestID string) (models.PaymentTransaction, error)
+	UpdatePaymentTransaction(tx models.PaymentTransaction) error
+
+	// Transport Rides (Sprint 5)
+	CreateTransportRide(ride models.TransportRide) error
+	GetTransportRide(appointmentID string) (models.TransportRide, error)
+	UpdateTransportRide(ride models.TransportRide) error
+
 	// Lifecycle
 	Close() error
 }

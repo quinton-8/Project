@@ -135,14 +135,21 @@ func TestSQLStoreAppointmentLifecycle(t *testing.T) {
 	defer store.Close()
 
 	app := models.Appointment{
-		ID:             "sql-apt-1",
-		DoctorID:       "doc-1",
-		ClientID:       "parent-456",
-		ScheduledTime:  time.Now().Add(2 * time.Hour).Truncate(time.Second),
-		NeedsTransport: true,
-		PickupPoint:    "Kisumu Bus Park",
-		TransportCost:  250.0,
-		Status:         "pending_confirmation",
+		ID:                    "sql-apt-1",
+		DoctorID:              "doc-1",
+		ClientID:              "parent-456",
+		ScheduledTime:         time.Now().Add(2 * time.Hour).Truncate(time.Second),
+		NeedsTransport:        true,
+		PickupPoint:           "Kisumu Bus Park",
+		TransportCost:         250.0,
+		ConsultationFee:       1500.0,
+		DiscountApplied:       300.0,
+		TotalPayable:          1450.0,
+		InsuranceProvider:     "SHA",
+		InsuranceMemberNumber: "SHA-9988",
+		IsInitialCheckup:      false,
+		PaymentStatus:         "unpaid",
+		Status:                "pending_confirmation",
 	}
 
 	// 1. Create Appointment
@@ -155,12 +162,13 @@ func TestSQLStoreAppointmentLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get appointment: %v", err)
 	}
-	if retrieved.ID != "sql-apt-1" || retrieved.PickupPoint != "Kisumu Bus Park" || retrieved.TransportCost != 250.0 {
+	if retrieved.ID != "sql-apt-1" || retrieved.PickupPoint != "Kisumu Bus Park" || retrieved.TotalPayable != 1450.0 {
 		t.Errorf("unexpected retrieved appointment: %+v", retrieved)
 	}
 
 	// 3. Update Appointment
 	retrieved.Status = "confirmed"
+	retrieved.PaymentStatus = "paid"
 	retrieved.ReminderTime = time.Now().Add(1 * time.Hour).Truncate(time.Second)
 	retrieved.ReminderSent = false
 	if err := store.UpdateAppointment(retrieved); err != nil {
@@ -172,8 +180,8 @@ func TestSQLStoreAppointmentLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get updated appointment: %v", err)
 	}
-	if updated.Status != "confirmed" {
-		t.Errorf("expected status 'confirmed', got '%s'", updated.Status)
+	if updated.Status != "confirmed" || updated.PaymentStatus != "paid" {
+		t.Errorf("expected confirmed & paid status, got '%s', '%s'", updated.Status, updated.PaymentStatus)
 	}
 
 	// 5. Get All Appointments
@@ -267,20 +275,109 @@ func TestSQLStoreWaitlistLifecycle(t *testing.T) {
 	}
 }
 
+func TestSQLStorePaymentsAndRides(t *testing.T) {
+	store := setupTestSQLStore(t)
+	defer store.Close()
+
+	// 0. Seed appointment for foreign key
+	_ = store.CreateAppointment(models.Appointment{
+		ID:            "apt-sql-1",
+		DoctorID:      "doc-1",
+		ClientID:      "client-789",
+		ScheduledTime: time.Now().Add(2 * time.Hour),
+		Status:        "pending_confirmation",
+	})
+
+	// 1. Payment Transaction Lifecycle
+	tx := models.PaymentTransaction{
+		ID:                 "tx-sql-1",
+		AppointmentID:      "apt-sql-1",
+		ClientID:           "client-789",
+		PhoneNumber:        "+254712345678",
+		Amount:             1450.0,
+		CheckoutRequestID:  "ws_CO_SQL_99",
+		MerchantRequestID:  "mr_sql_99",
+		Status:             "pending",
+		ResultDesc:         "Awaiting PIN",
+	}
+
+	if err := store.CreatePaymentTransaction(tx); err != nil {
+		t.Fatalf("failed to create payment transaction: %v", err)
+	}
+
+	retrievedTx, err := store.GetPaymentTransaction("ws_CO_SQL_99")
+	if err != nil {
+		t.Fatalf("failed to get payment transaction: %v", err)
+	}
+	if retrievedTx.Amount != 1450.0 || retrievedTx.Status != "pending" {
+		t.Errorf("unexpected retrieved tx: %+v", retrievedTx)
+	}
+
+	retrievedTx.Status = "completed"
+	retrievedTx.MpesaReceiptNumber = "QK99887766"
+	retrievedTx.ResultDesc = "Success"
+	if err := store.UpdatePaymentTransaction(retrievedTx); err != nil {
+		t.Fatalf("failed to update payment transaction: %v", err)
+	}
+
+	updatedTx, _ := store.GetPaymentTransaction("ws_CO_SQL_99")
+	if updatedTx.Status != "completed" || updatedTx.MpesaReceiptNumber != "QK99887766" {
+		t.Errorf("unexpected updated tx: %+v", updatedTx)
+	}
+
+	// 2. Transport Ride Lifecycle
+	ride := models.TransportRide{
+		ID:                  "ride-sql-1",
+		AppointmentID:       "apt-sql-1",
+		DriverName:          "Geoffrey Oduor",
+		DriverPhone:         "+254722001100",
+		VehicleRegistration: "KDE 456Z",
+		PickupPoint:         "Milimani Gate",
+		DropoffLocation:     "Aga Khan Hospital",
+		Status:              "assigned",
+		EstimatedFare:       300.0,
+	}
+
+	if err := store.CreateTransportRide(ride); err != nil {
+		t.Fatalf("failed to create transport ride: %v", err)
+	}
+
+	retrievedRide, err := store.GetTransportRide("apt-sql-1")
+	if err != nil {
+		t.Fatalf("failed to get transport ride: %v", err)
+	}
+	if retrievedRide.DriverName != "Geoffrey Oduor" || retrievedRide.Status != "assigned" {
+		t.Errorf("unexpected retrieved ride: %+v", retrievedRide)
+	}
+
+	retrievedRide.Status = "departed"
+	retrievedRide.DepartedAt = time.Now().Truncate(time.Second)
+	if err := store.UpdateTransportRide(retrievedRide); err != nil {
+		t.Fatalf("failed to update ride: %v", err)
+	}
+
+	updatedRide, _ := store.GetTransportRide("apt-sql-1")
+	if updatedRide.Status != "departed" || updatedRide.DepartedAt.IsZero() {
+		t.Errorf("unexpected updated ride: %+v", updatedRide)
+	}
+}
+
 func TestSQLStoreClientCRUD(t *testing.T) {
 	store := setupTestSQLStore(t)
 	defer store.Close()
 
 	client := models.Client{
-		ID:               "client-789",
-		Name:             "John Doe",
-		PhoneNumber:      "+254712345678",
-		Email:            "john@example.com",
-		ChildName:        "Baby Liam",
-		LocationLat:      -0.1050,
-		LocationLong:     34.7520,
-		SavedPickupPoint: "Milimani Primary Gate",
-		Registered:       true,
+		ID:                    "client-789",
+		Name:                  "John Doe",
+		PhoneNumber:           "+254712345678",
+		Email:                 "john@example.com",
+		ChildName:             "Baby Liam",
+		LocationLat:           -0.1050,
+		LocationLong:          34.7520,
+		SavedPickupPoint:      "Milimani Primary Gate",
+		InsuranceProvider:     "SHA",
+		InsuranceMemberNumber: "SHA-123456",
+		Registered:            true,
 	}
 
 	if err := store.CreateClient(client); err != nil {
@@ -291,7 +388,7 @@ func TestSQLStoreClientCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get client: %v", err)
 	}
-	if retrieved.Name != "John Doe" || retrieved.ChildName != "Baby Liam" || !retrieved.Registered {
+	if retrieved.Name != "John Doe" || retrieved.InsuranceProvider != "SHA" || !retrieved.Registered {
 		t.Errorf("unexpected client: %+v", retrieved)
 	}
 

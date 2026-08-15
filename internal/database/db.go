@@ -18,6 +18,8 @@ type DataStore struct {
 	Hospitals    map[string]models.Hospital
 	Pharmacies   map[string]models.Pharmacy
 	Waitlist     map[string]models.WaitlistEntry
+	Payments     map[string]models.PaymentTransaction
+	Rides        map[string]models.TransportRide
 }
 
 // NewDataStore initializes the store with seed data
@@ -29,6 +31,8 @@ func NewDataStore() *DataStore {
 		Hospitals:    make(map[string]models.Hospital),
 		Pharmacies:   make(map[string]models.Pharmacy),
 		Waitlist:     make(map[string]models.WaitlistEntry),
+		Payments:     make(map[string]models.PaymentTransaction),
+		Rides:        make(map[string]models.TransportRide),
 	}
 
 	// Seed Data: Hospitals in Kisumu
@@ -447,6 +451,97 @@ func (ds *DataStore) GetWaitlistByDoctor(doctorID string) ([]models.WaitlistEntr
 		return list[i].CreatedAt.Before(list[j].CreatedAt)
 	})
 	return list, nil
+}
+
+// CreatePaymentTransaction inserts payment in memory
+func (ds *DataStore) CreatePaymentTransaction(tx models.PaymentTransaction) error {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+
+	if _, exists := ds.Payments[tx.CheckoutRequestID]; exists {
+		return errors.New("transaction with checkout_request_id already exists")
+	}
+	ds.Payments[tx.CheckoutRequestID] = tx
+	return nil
+}
+
+// GetPaymentTransaction retrieves payment by checkoutRequestID
+func (ds *DataStore) GetPaymentTransaction(checkoutRequestID string) (models.PaymentTransaction, error) {
+	ds.mu.RLock()
+	defer ds.mu.RUnlock()
+
+	tx, exists := ds.Payments[checkoutRequestID]
+	if !exists {
+		return models.PaymentTransaction{}, errors.New("payment transaction not found")
+	}
+	return tx, nil
+}
+
+// UpdatePaymentTransaction updates payment status and receipt in memory
+func (ds *DataStore) UpdatePaymentTransaction(tx models.PaymentTransaction) error {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+
+	existing, exists := ds.Payments[tx.CheckoutRequestID]
+	if !exists {
+		return errors.New("payment transaction not found")
+	}
+	existing.Status = tx.Status
+	if tx.MpesaReceiptNumber != "" {
+		existing.MpesaReceiptNumber = tx.MpesaReceiptNumber
+	}
+	if tx.ResultDesc != "" {
+		existing.ResultDesc = tx.ResultDesc
+	}
+	if tx.Amount > 0 {
+		existing.Amount = tx.Amount
+	}
+	if tx.PhoneNumber != "" {
+		existing.PhoneNumber = tx.PhoneNumber
+	}
+	existing.UpdatedAt = time.Now()
+	ds.Payments[tx.CheckoutRequestID] = existing
+	return nil
+}
+
+// CreateTransportRide stores a ride assignment
+func (ds *DataStore) CreateTransportRide(ride models.TransportRide) error {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+
+	if _, exists := ds.Rides[ride.ID]; exists {
+		return errors.New("ride ID already exists")
+	}
+	ds.Rides[ride.ID] = ride
+	return nil
+}
+
+// GetTransportRide retrieves ride by appointment ID
+func (ds *DataStore) GetTransportRide(appointmentID string) (models.TransportRide, error) {
+	ds.mu.RLock()
+	defer ds.mu.RUnlock()
+
+	for _, r := range ds.Rides {
+		if r.AppointmentID == appointmentID {
+			return r, nil
+		}
+	}
+	return models.TransportRide{}, errors.New("transport ride not found")
+}
+
+// UpdateTransportRide updates ride details
+func (ds *DataStore) UpdateTransportRide(ride models.TransportRide) error {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+
+	existing, exists := ds.Rides[ride.ID]
+	if !exists {
+		return errors.New("transport ride not found")
+	}
+	existing.Status = ride.Status
+	existing.DepartedAt = ride.DepartedAt
+	ds.Rides[ride.ID] = existing
+	return nil
 }
 
 // Close is a no-op for in-memory store

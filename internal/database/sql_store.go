@@ -110,6 +110,8 @@ func (s *SQLStore) migrate() error {
 		location_lat REAL NOT NULL DEFAULT 0.0,
 		location_long REAL NOT NULL DEFAULT 0.0,
 		saved_pickup_point TEXT,
+		insurance_provider TEXT,
+		insurance_member_number TEXT,
 		registered BOOLEAN NOT NULL DEFAULT 0,
 		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 		updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -123,6 +125,13 @@ func (s *SQLStore) migrate() error {
 		needs_transport BOOLEAN NOT NULL DEFAULT 0,
 		pickup_point TEXT,
 		transport_cost REAL NOT NULL DEFAULT 0.0,
+		consultation_fee REAL NOT NULL DEFAULT 0.0,
+		discount_applied REAL NOT NULL DEFAULT 0.0,
+		total_payable REAL NOT NULL DEFAULT 0.0,
+		insurance_provider TEXT,
+		insurance_member_number TEXT,
+		is_initial_checkup BOOLEAN NOT NULL DEFAULT 0,
+		payment_status TEXT NOT NULL DEFAULT 'unpaid',
 		status TEXT NOT NULL DEFAULT 'pending_confirmation',
 		departure_time TIMESTAMP,
 		reminder_time TIMESTAMP,
@@ -140,6 +149,36 @@ func (s *SQLStore) migrate() error {
 		status TEXT NOT NULL DEFAULT 'waiting',
 		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 		FOREIGN KEY (doctor_id) REFERENCES doctors(id)
+	);
+
+	CREATE TABLE IF NOT EXISTS payments (
+		id TEXT PRIMARY KEY,
+		appointment_id TEXT NOT NULL,
+		client_id TEXT NOT NULL,
+		phone_number TEXT NOT NULL,
+		amount REAL NOT NULL,
+		mpesa_receipt_number TEXT,
+		checkout_request_id TEXT UNIQUE NOT NULL,
+		merchant_request_id TEXT,
+		status TEXT NOT NULL DEFAULT 'pending',
+		result_desc TEXT,
+		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+		updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+	);
+
+	CREATE TABLE IF NOT EXISTS transport_rides (
+		id TEXT PRIMARY KEY,
+		appointment_id TEXT NOT NULL,
+		driver_name TEXT NOT NULL,
+		driver_phone TEXT NOT NULL,
+		vehicle_registration TEXT NOT NULL,
+		pickup_point TEXT NOT NULL,
+		dropoff_location TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT 'requested',
+		estimated_fare REAL NOT NULL DEFAULT 0.0,
+		departed_at TIMESTAMP,
+		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+		FOREIGN KEY (appointment_id) REFERENCES appointments(id)
 	);
 	`
 	_, err := s.db.Exec(schema)
@@ -599,12 +638,16 @@ func (s *SQLStore) CreateAppointment(app models.Appointment) error {
 	query := `
 	INSERT INTO appointments (
 		id, doctor_id, client_id, scheduled_time, needs_transport,
-		pickup_point, transport_cost, status, departure_time, reminder_time, reminder_sent
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		pickup_point, transport_cost, consultation_fee, discount_applied, total_payable,
+		insurance_provider, insurance_member_number, is_initial_checkup, payment_status,
+		status, departure_time, reminder_time, reminder_sent
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 	_, err := s.db.Exec(query,
 		app.ID, app.DoctorID, app.ClientID, app.ScheduledTime, app.NeedsTransport,
-		app.PickupPoint, app.TransportCost, app.Status, app.DepartureTime, app.ReminderTime, app.ReminderSent,
+		app.PickupPoint, app.TransportCost, app.ConsultationFee, app.DiscountApplied, app.TotalPayable,
+		app.InsuranceProvider, app.InsuranceMemberNumber, app.IsInitialCheckup, app.PaymentStatus,
+		app.Status, app.DepartureTime, app.ReminderTime, app.ReminderSent,
 	)
 	return err
 }
@@ -613,8 +656,9 @@ func (s *SQLStore) CreateAppointment(app models.Appointment) error {
 func (s *SQLStore) GetAppointment(id string) (models.Appointment, error) {
 	query := `
 	SELECT id, doctor_id, client_id, scheduled_time, needs_transport,
-	       COALESCE(pickup_point, ''), transport_cost, status,
-	       departure_time, reminder_time, reminder_sent
+	       COALESCE(pickup_point, ''), transport_cost, consultation_fee, discount_applied, total_payable,
+	       COALESCE(insurance_provider, ''), COALESCE(insurance_member_number, ''), is_initial_checkup, payment_status,
+	       status, departure_time, reminder_time, reminder_sent
 	FROM appointments
 	WHERE id = ?
 	`
@@ -622,7 +666,9 @@ func (s *SQLStore) GetAppointment(id string) (models.Appointment, error) {
 	var depTime, remTime sql.NullTime
 	err := s.db.QueryRow(query, id).Scan(
 		&app.ID, &app.DoctorID, &app.ClientID, &app.ScheduledTime, &app.NeedsTransport,
-		&app.PickupPoint, &app.TransportCost, &app.Status, &depTime, &remTime, &app.ReminderSent,
+		&app.PickupPoint, &app.TransportCost, &app.ConsultationFee, &app.DiscountApplied, &app.TotalPayable,
+		&app.InsuranceProvider, &app.InsuranceMemberNumber, &app.IsInitialCheckup, &app.PaymentStatus,
+		&app.Status, &depTime, &remTime, &app.ReminderSent,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return models.Appointment{}, errors.New("appointment not found")
@@ -644,14 +690,16 @@ func (s *SQLStore) UpdateAppointment(app models.Appointment) error {
 	query := `
 	UPDATE appointments
 	SET doctor_id = ?, client_id = ?, scheduled_time = ?, needs_transport = ?,
-	    pickup_point = ?, transport_cost = ?, status = ?, departure_time = ?,
-	    reminder_time = ?, reminder_sent = ?, updated_at = CURRENT_TIMESTAMP
+	    pickup_point = ?, transport_cost = ?, consultation_fee = ?, discount_applied = ?, total_payable = ?,
+	    insurance_provider = ?, insurance_member_number = ?, is_initial_checkup = ?, payment_status = ?,
+	    status = ?, departure_time = ?, reminder_time = ?, reminder_sent = ?, updated_at = CURRENT_TIMESTAMP
 	WHERE id = ?
 	`
 	result, err := s.db.Exec(query,
 		app.DoctorID, app.ClientID, app.ScheduledTime, app.NeedsTransport,
-		app.PickupPoint, app.TransportCost, app.Status, app.DepartureTime,
-		app.ReminderTime, app.ReminderSent, app.ID,
+		app.PickupPoint, app.TransportCost, app.ConsultationFee, app.DiscountApplied, app.TotalPayable,
+		app.InsuranceProvider, app.InsuranceMemberNumber, app.IsInitialCheckup, app.PaymentStatus,
+		app.Status, app.DepartureTime, app.ReminderTime, app.ReminderSent, app.ID,
 	)
 	if err != nil {
 		return err
@@ -670,8 +718,9 @@ func (s *SQLStore) UpdateAppointment(app models.Appointment) error {
 func (s *SQLStore) GetAllAppointments() ([]models.Appointment, error) {
 	query := `
 	SELECT id, doctor_id, client_id, scheduled_time, needs_transport,
-	       COALESCE(pickup_point, ''), transport_cost, status,
-	       departure_time, reminder_time, reminder_sent
+	       COALESCE(pickup_point, ''), transport_cost, consultation_fee, discount_applied, total_payable,
+	       COALESCE(insurance_provider, ''), COALESCE(insurance_member_number, ''), is_initial_checkup, payment_status,
+	       status, departure_time, reminder_time, reminder_sent
 	FROM appointments
 	`
 	rows, err := s.db.Query(query)
@@ -686,7 +735,9 @@ func (s *SQLStore) GetAllAppointments() ([]models.Appointment, error) {
 		var depTime, remTime sql.NullTime
 		if err := rows.Scan(
 			&app.ID, &app.DoctorID, &app.ClientID, &app.ScheduledTime, &app.NeedsTransport,
-			&app.PickupPoint, &app.TransportCost, &app.Status, &depTime, &remTime, &app.ReminderSent,
+			&app.PickupPoint, &app.TransportCost, &app.ConsultationFee, &app.DiscountApplied, &app.TotalPayable,
+			&app.InsuranceProvider, &app.InsuranceMemberNumber, &app.IsInitialCheckup, &app.PaymentStatus,
+			&app.Status, &depTime, &remTime, &app.ReminderSent,
 		); err != nil {
 			return nil, err
 		}
@@ -707,12 +758,12 @@ func (s *SQLStore) GetClient(id string) (models.Client, error) {
 	query := `
 	SELECT id, name, COALESCE(phone_number, ''), COALESCE(email, ''),
 	       COALESCE(child_name, ''), location_lat, location_long,
-	       COALESCE(saved_pickup_point, ''), registered
+	       COALESCE(saved_pickup_point, ''), COALESCE(insurance_provider, ''), COALESCE(insurance_member_number, ''), registered
 	FROM clients
 	WHERE id = ?
 	`
 	err := s.db.QueryRow(query, id).
-		Scan(&c.ID, &c.Name, &c.PhoneNumber, &c.Email, &c.ChildName, &c.LocationLat, &c.LocationLong, &c.SavedPickupPoint, &c.Registered)
+		Scan(&c.ID, &c.Name, &c.PhoneNumber, &c.Email, &c.ChildName, &c.LocationLat, &c.LocationLong, &c.SavedPickupPoint, &c.InsuranceProvider, &c.InsuranceMemberNumber, &c.Registered)
 	if errors.Is(err, sql.ErrNoRows) {
 		return models.Client{}, errors.New("client not found")
 	}
@@ -722,12 +773,12 @@ func (s *SQLStore) GetClient(id string) (models.Client, error) {
 // CreateClient inserts a new client record
 func (s *SQLStore) CreateClient(client models.Client) error {
 	query := `
-	INSERT INTO clients (id, name, phone_number, email, child_name, location_lat, location_long, saved_pickup_point, registered)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	INSERT INTO clients (id, name, phone_number, email, child_name, location_lat, location_long, saved_pickup_point, insurance_provider, insurance_member_number, registered)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 	_, err := s.db.Exec(query,
 		client.ID, client.Name, client.PhoneNumber, client.Email, client.ChildName,
-		client.LocationLat, client.LocationLong, client.SavedPickupPoint, client.Registered,
+		client.LocationLat, client.LocationLong, client.SavedPickupPoint, client.InsuranceProvider, client.InsuranceMemberNumber, client.Registered,
 	)
 	return err
 }
@@ -738,12 +789,14 @@ func (s *SQLStore) UpdateClient(client models.Client) error {
 	UPDATE clients
 	SET name = ?, phone_number = ?, email = ?, child_name = ?,
 	    location_lat = ?, location_long = ?, saved_pickup_point = ?,
+	    insurance_provider = ?, insurance_member_number = ?,
 	    registered = ?, updated_at = CURRENT_TIMESTAMP
 	WHERE id = ?
 	`
 	result, err := s.db.Exec(query,
 		client.Name, client.PhoneNumber, client.Email, client.ChildName,
 		client.LocationLat, client.LocationLong, client.SavedPickupPoint,
+		client.InsuranceProvider, client.InsuranceMemberNumber,
 		client.Registered, client.ID,
 	)
 	if err != nil {
@@ -828,6 +881,129 @@ func (s *SQLStore) GetWaitlistByDoctor(doctorID string) ([]models.WaitlistEntry,
 		entries = append(entries, e)
 	}
 	return entries, rows.Err()
+}
+
+// CreatePaymentTransaction inserts a new payment record
+func (s *SQLStore) CreatePaymentTransaction(tx models.PaymentTransaction) error {
+	query := `
+	INSERT INTO payments (
+		id, appointment_id, client_id, phone_number, amount,
+		mpesa_receipt_number, checkout_request_id, merchant_request_id,
+		status, result_desc
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`
+	_, err := s.db.Exec(query,
+		tx.ID, tx.AppointmentID, tx.ClientID, tx.PhoneNumber, tx.Amount,
+		tx.MpesaReceiptNumber, tx.CheckoutRequestID, tx.MerchantRequestID,
+		tx.Status, tx.ResultDesc,
+	)
+	return err
+}
+
+// GetPaymentTransaction retrieves a payment by CheckoutRequestID
+func (s *SQLStore) GetPaymentTransaction(checkoutRequestID string) (models.PaymentTransaction, error) {
+	query := `
+	SELECT id, appointment_id, client_id, phone_number, amount,
+	       COALESCE(mpesa_receipt_number, ''), checkout_request_id, COALESCE(merchant_request_id, ''),
+	       status, COALESCE(result_desc, ''), created_at, updated_at
+	FROM payments
+	WHERE checkout_request_id = ?
+	`
+	var tx models.PaymentTransaction
+	err := s.db.QueryRow(query, checkoutRequestID).Scan(
+		&tx.ID, &tx.AppointmentID, &tx.ClientID, &tx.PhoneNumber, &tx.Amount,
+		&tx.MpesaReceiptNumber, &tx.CheckoutRequestID, &tx.MerchantRequestID,
+		&tx.Status, &tx.ResultDesc, &tx.CreatedAt, &tx.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return models.PaymentTransaction{}, errors.New("payment transaction not found")
+	}
+	return tx, err
+}
+
+// UpdatePaymentTransaction updates status and receipt of payment
+func (s *SQLStore) UpdatePaymentTransaction(tx models.PaymentTransaction) error {
+	query := `
+	UPDATE payments
+	SET status = ?, mpesa_receipt_number = ?, result_desc = ?, updated_at = CURRENT_TIMESTAMP
+	WHERE checkout_request_id = ?
+	`
+	result, err := s.db.Exec(query, tx.Status, tx.MpesaReceiptNumber, tx.ResultDesc, tx.CheckoutRequestID)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return errors.New("payment transaction not found")
+	}
+	return nil
+}
+
+// CreateTransportRide inserts a new transport assignment
+func (s *SQLStore) CreateTransportRide(ride models.TransportRide) error {
+	query := `
+	INSERT INTO transport_rides (
+		id, appointment_id, driver_name, driver_phone, vehicle_registration,
+		pickup_point, dropoff_location, status, estimated_fare
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`
+	_, err := s.db.Exec(query,
+		ride.ID, ride.AppointmentID, ride.DriverName, ride.DriverPhone, ride.VehicleRegistration,
+		ride.PickupPoint, ride.DropoffLocation, ride.Status, ride.EstimatedFare,
+	)
+	return err
+}
+
+// GetTransportRide retrieves ride by appointment ID
+func (s *SQLStore) GetTransportRide(appointmentID string) (models.TransportRide, error) {
+	query := `
+	SELECT id, appointment_id, driver_name, driver_phone, vehicle_registration,
+	       pickup_point, dropoff_location, status, estimated_fare, departed_at, created_at
+	FROM transport_rides
+	WHERE appointment_id = ?
+	ORDER BY created_at DESC
+	LIMIT 1
+	`
+	var r models.TransportRide
+	var depTime sql.NullTime
+	err := s.db.QueryRow(query, appointmentID).Scan(
+		&r.ID, &r.AppointmentID, &r.DriverName, &r.DriverPhone, &r.VehicleRegistration,
+		&r.PickupPoint, &r.DropoffLocation, &r.Status, &r.EstimatedFare, &depTime, &r.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return models.TransportRide{}, errors.New("transport ride not found")
+	}
+	if err != nil {
+		return models.TransportRide{}, err
+	}
+	if depTime.Valid {
+		r.DepartedAt = depTime.Time
+	}
+	return r, nil
+}
+
+// UpdateTransportRide updates ride status and timestamps
+func (s *SQLStore) UpdateTransportRide(ride models.TransportRide) error {
+	query := `
+	UPDATE transport_rides
+	SET status = ?, departed_at = ?
+	WHERE id = ?
+	`
+	result, err := s.db.Exec(query, ride.Status, ride.DepartedAt, ride.ID)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return errors.New("transport ride not found")
+	}
+	return nil
 }
 
 // Close closes the underlying database connection
