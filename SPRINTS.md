@@ -151,12 +151,12 @@
 ## 📱 Sprint 7: Frontend Applications & Physical QR Code Marketing
 **Objective:** Build client interfaces and marketing QR entry points per `method.txt`.
 
-- [ ] **Task 7.1: Patient Web / Mobile App (PWA or Mobile)**
+- [x] **Task 7.1: Patient Web / Mobile App (PWA or Mobile)**
   - Interactive map view of Kisumu showing nearby pediatricians with congestion tags (Green/Amber/Red).
   - AI Assistant chat modal ("Recommend a doctor near Milimani with shortest wait time").
   - 1-click booking, transport selection, and M-Pesa checkout.
-- [ ] **Task 7.2: Doctor / Receptionist Fast Dashboard**
+- [x] **Task 7.2: Doctor / Receptionist Fast Dashboard**
   - Simple counter UI for clinic assistants to click `+1` / `-1` on the patient waiting room.
-- [ ] **Task 7.3: Dynamic QR Code Generator for School & Hospital Posters**
+- [x] **Task 7.3: Dynamic QR Code Generator for School & Hospital Posters**
   - Generate trackable QR codes linked to specific school campaigns or hospital poster locations.
   - Onboard parents scanning posters directly into the nearest pediatrician booking flow.
