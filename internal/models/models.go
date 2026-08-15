@@ -21,30 +21,39 @@ type Doctor struct {
 
 // Client represents the parent/patient using the app.
 type Client struct {
-	ID               string  `json:"id"`
-	Name             string  `json:"name"`
-	PhoneNumber      string  `json:"phone_number,omitempty"`
-	Email            string  `json:"email,omitempty"`
-	ChildName        string  `json:"child_name,omitempty"`
-	LocationLat      float64 `json:"location_lat"`
-	LocationLong     float64 `json:"location_long"`
-	SavedPickupPoint string  `json:"saved_pickup_point,omitempty"`
-	Registered       bool    `json:"registered"`
+	ID                    string  `json:"id"`
+	Name                  string  `json:"name"`
+	PhoneNumber           string  `json:"phone_number,omitempty"`
+	Email                 string  `json:"email,omitempty"`
+	ChildName             string  `json:"child_name,omitempty"`
+	LocationLat           float64 `json:"location_lat"`
+	LocationLong          float64 `json:"location_long"`
+	SavedPickupPoint      string  `json:"saved_pickup_point,omitempty"`
+	InsuranceProvider     string  `json:"insurance_provider,omitempty"`      // SHA, NHIF, Jubilee, AAR, Cash
+	InsuranceMemberNumber string  `json:"insurance_member_number,omitempty"` // Policy/Member number
+	Registered            bool    `json:"registered"`
 }
 
-// Appointment handles the booking, transport, and scheduling logic.
+// Appointment handles the booking, transport, insurance, and scheduling logic.
 type Appointment struct {
-	ID             string    `json:"id"`
-	DoctorID       string    `json:"doctor_id"`
-	ClientID       string    `json:"client_id"`
-	ScheduledTime  time.Time `json:"scheduled_time"`
-	NeedsTransport bool      `json:"needs_transport"`
-	PickupPoint    string    `json:"pickup_point,omitempty"`
-	TransportCost  float64   `json:"transport_cost,omitempty"`
-	Status         string    `json:"status"` // "pending_confirmation", "confirmed", "cancelled"
-	DepartureTime  time.Time `json:"departure_time,omitempty"`
-	ReminderTime   time.Time `json:"reminder_time,omitempty"`
-	ReminderSent   bool      `json:"reminder_sent"`
+	ID                    string    `json:"id"`
+	DoctorID              string    `json:"doctor_id"`
+	ClientID              string    `json:"client_id"`
+	ScheduledTime         time.Time `json:"scheduled_time"`
+	NeedsTransport        bool      `json:"needs_transport"`
+	PickupPoint           string    `json:"pickup_point,omitempty"`
+	TransportCost         float64   `json:"transport_cost,omitempty"`
+	ConsultationFee       float64   `json:"consultation_fee,omitempty"`
+	DiscountApplied       float64   `json:"discount_applied,omitempty"`
+	TotalPayable          float64   `json:"total_payable,omitempty"`
+	InsuranceProvider     string    `json:"insurance_provider,omitempty"`
+	InsuranceMemberNumber string    `json:"insurance_member_number,omitempty"`
+	IsInitialCheckup      bool      `json:"is_initial_checkup"`
+	PaymentStatus         string    `json:"payment_status"` // "unpaid", "pending", "paid", "waived"
+	Status                string    `json:"status"`         // "pending_confirmation", "confirmed", "cancelled"
+	DepartureTime         time.Time `json:"departure_time,omitempty"`
+	ReminderTime          time.Time `json:"reminder_time,omitempty"`
+	ReminderSent          bool      `json:"reminder_sent"`
 }
 
 // Hospital represents a physical hospital or medical center
@@ -81,12 +90,43 @@ type WaitlistEntry struct {
 
 // WalkInRegistration represents a physical walk-in patient arrival at clinic
 type WalkInRegistration struct {
-	ID               string    `json:"id"`
-	DoctorID         string    `json:"doctor_id"`
-	PatientName      string    `json:"patient_name"`
-	Notes            string    `json:"notes,omitempty"`
-	QueuePosition    int       `json:"queue_position"`
-	EstConsultTime   time.Time `json:"est_consult_time"`
-	EstWaitTimeMins  int       `json:"est_wait_time_mins"`
-	RegisteredAt     time.Time `json:"registered_at"`
+	ID              string    `json:"id"`
+	DoctorID        string    `json:"doctor_id"`
+	PatientName     string    `json:"patient_name"`
+	Notes           string    `json:"notes,omitempty"`
+	QueuePosition   int       `json:"queue_position"`
+	EstConsultTime  time.Time `json:"est_consult_time"`
+	EstWaitTimeMins int       `json:"est_wait_time_mins"`
+	RegisteredAt    time.Time `json:"registered_at"`
+}
+
+// PaymentTransaction represents an M-Pesa or mobile money transaction
+type PaymentTransaction struct {
+	ID                 string    `json:"id"`
+	AppointmentID      string    `json:"appointment_id"`
+	ClientID           string    `json:"client_id"`
+	PhoneNumber        string    `json:"phone_number"`
+	Amount             float64   `json:"amount"`
+	MpesaReceiptNumber string    `json:"mpesa_receipt_number,omitempty"`
+	CheckoutRequestID  string    `json:"checkout_request_id"`
+	MerchantRequestID  string    `json:"merchant_request_id,omitempty"`
+	Status             string    `json:"status"` // "pending", "completed", "failed"
+	ResultDesc         string    `json:"result_desc,omitempty"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
+}
+
+// TransportRide represents assigned vehicle or cab for clinic commute
+type TransportRide struct {
+	ID                  string    `json:"id"`
+	AppointmentID       string    `json:"appointment_id"`
+	DriverName          string    `json:"driver_name"`
+	DriverPhone         string    `json:"driver_phone"`
+	VehicleRegistration string    `json:"vehicle_registration"`
+	PickupPoint         string    `json:"pickup_point"`
+	DropoffLocation     string    `json:"dropoff_location"`
+	Status              string    `json:"status"` // "requested", "assigned", "en_route", "departed", "arrived"
+	EstimatedFare       float64   `json:"estimated_fare"`
+	DepartedAt          time.Time `json:"departed_at,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
 }
