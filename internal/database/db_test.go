@@ -26,12 +26,18 @@ func TestNewDataStore(t *testing.T) {
 
 func TestGetAvailableDoctors(t *testing.T) {
 	store := NewDataStore()
-	docs := store.GetAvailableDoctors("Kisumu")
+	docs, err := store.GetAvailableDoctors("Kisumu")
+	if err != nil {
+		t.Fatalf("failed to get available doctors: %v", err)
+	}
 	if len(docs) == 0 {
 		t.Error("expected at least one available doctor in Kisumu")
 	}
 
-	emptyDocs := store.GetAvailableDoctors("Nairobi")
+	emptyDocs, err := store.GetAvailableDoctors("Nairobi")
+	if err != nil {
+		t.Fatalf("failed to get available doctors: %v", err)
+	}
 	if len(emptyDocs) != 0 {
 		t.Errorf("expected 0 doctors in Nairobi, got %d", len(emptyDocs))
 	}
@@ -106,21 +112,24 @@ func TestDataStoreConcurrentAccess(t *testing.T) {
 		// Concurrent Reader (Doctors & Hospitals)
 		go func() {
 			defer wg.Done()
-			_ = store.GetAllDoctors()
-			_ = store.GetAllHospitals()
-			_ = store.GetAvailableDoctors("Kisumu")
+			_, _ = store.GetAllDoctors()
+			_, _ = store.GetAllHospitals()
+			_, _ = store.GetAvailableDoctors("Kisumu")
 		}()
 
 		// Concurrent Reader (Appointments)
 		go func() {
 			defer wg.Done()
-			_ = store.GetAllAppointments()
+			_, _ = store.GetAllAppointments()
 		}()
 	}
 
 	wg.Wait()
 
-	appointments := store.GetAllAppointments()
+	appointments, err := store.GetAllAppointments()
+	if err != nil {
+		t.Fatalf("failed to get all appointments: %v", err)
+	}
 	if len(appointments) < numRoutines {
 		t.Errorf("expected at least %d appointments, got %d", numRoutines, len(appointments))
 	}
